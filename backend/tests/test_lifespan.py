@@ -40,6 +40,7 @@ def test_startup_redacts_config_credentials_and_shutdown_closes_bot(
         monkeypatch.setattr(sys.modules["nanobot"], "Nanobot", Nanobot, raising=False)
         monkeypatch.setattr(main, "WORKSPACE", tmp_path / "workspace")
         monkeypatch.setenv("AGENTCORE_TEST_API_KEY", "env-secret")
+        monkeypatch.setenv("DB_ENABLED", "false")
         async with main.lifespan(main.app):
             result = await main.app.state.runtime.run(
                 main.RunRequest("hello", "session")

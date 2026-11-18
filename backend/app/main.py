@@ -9,6 +9,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.api.streaming import ChatStreamingResponse, event_stream
+from app.db.engine import verify_connection
+from app.db.lifecycle import database_lifespan
 from app.runtime.adapters.nanobot import (
     NanobotRuntimeAdapter,
 )
@@ -32,8 +34,13 @@ async def lifespan(app: FastAPI):
 
     WORKSPACE.mkdir(parents=True, exist_ok=True)
 
-    async with Nanobot.from_config(workspace=WORKSPACE) as bot:
-        app.state.runtime = NanobotRuntimeAdapter(bot, secrets=secrets)
+    async with (
+        database_lifespan(app) as database_secrets,
+        Nanobot.from_config(workspace=WORKSPACE) as bot,
+    ):
+        app.state.runtime = NanobotRuntimeAdapter(
+            bot, secrets=secrets | database_secrets
+        )
 
         yield
 
@@ -67,6 +74,18 @@ async def root():
 async def health():
 
     return {"status": "ok"}
+
+
+@app.get("/health/db")
+def database_health(request: Request):
+    engine = getattr(request.app.state, "db_engine", None)
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Database is not configured")
+    try:
+        verify_connection(engine)
+    except Exception:  # noqa: BLE001 - Do not expose MySQL exceptions or credentials.
+        raise HTTPException(status_code=503, detail="Database is unavailable") from None
+    return {"status": "ok", "database": "agentcore"}
 
 
 @app.post("/api/v1/chat")
