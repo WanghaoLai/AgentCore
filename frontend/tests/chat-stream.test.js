@@ -154,3 +154,14 @@ test("rejects oversized unterminated events", async () => {
   await assert.rejects(streamChat({ message: "x", fetchImpl: async () => mock.response }), { code: "invalid_stream" });
   assert.equal(mock.response.body.locked, false);
 });
+
+test('sends authorization only in headers while preserving the SSE contract', async () => {
+  const mock = mockResponse(frame(start) + frame(done));
+  await streamChat({ message: 'hello', headers: { Authorization: 'Bearer test-token' }, fetchImpl: async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer test-token');
+    assert.equal(options.headers.Accept, 'text/event-stream');
+    assert.equal(String(url).includes('test-token'), false);
+    assert.equal(options.body.includes('test-token'), false);
+    return mock.response;
+  } });
+});

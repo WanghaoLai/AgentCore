@@ -1,21 +1,15 @@
 <!doctype html>
 <html lang="zh-CN">
   <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>AgentCore · 流式对话</title>
-    <link rel="stylesheet" href="/assets/styles.css">
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#4d5bf9" />
+    <meta name="description" content="AgentCore — 连接智能，让想法成为行动。" />
+    <title>AgentCore · 智能工作空间</title>
+    <link rel="icon" type="image/svg+xml" href="/app/favicon.svg" />
   </head>
   <body>
-    <main>
-      <header><span class="brand">AGENTCORE</span><h1>流式对话</h1><p>即时查看回答与工具进度。</p></header>
-      <section id="conversation" aria-label="对话记录" aria-live="polite"></section>
-      <form>
-        <label for="message">消息</label>
-        <textarea id="message" required maxlength="20000" rows="3" placeholder="输入你的问题…"></textarea>
-        <div class="actions"><span id="status" role="status">准备就绪</span><button id="stop" type="button" disabled>停止</button><button id="send" type="submit">发送</button></div>
-      </form>
-    </main>
-    <script type="module" src="/assets/chat.js"></script>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

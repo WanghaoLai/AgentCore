@@ -4,7 +4,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -127,7 +127,36 @@ FRONTEND = PROJECT_ROOT / "frontend"
 
 @app.get("/chat", include_in_schema=False)
 async def chat_page():
-    return FileResponse(FRONTEND / "index.html")
+    return FileResponse(FRONTEND / "legacy.html")
+
+
+@app.get("/app", include_in_schema=False)
+async def frontend_redirect():
+    return RedirectResponse("/app/")
+
+
+@app.get("/app/{frontend_path:path}", include_in_schema=False)
+async def frontend_app(frontend_path: str):
+    dist = (FRONTEND / "dist").resolve()
+    if not (dist / "index.html").is_file():
+        raise HTTPException(status_code=503, detail="Frontend is not available")
+    candidate = (dist / frontend_path).resolve()
+    if not candidate.is_relative_to(dist) or any(
+        part.startswith(".") for part in Path(frontend_path).parts
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    if candidate.is_file():
+        return FileResponse(
+            candidate,
+            headers={
+                "Cache-Control": "public, max-age=31536000, immutable"
+                if frontend_path.startswith("assets/")
+                else "no-cache",
+            },
+        )
+    if frontend_path.startswith("assets/") or Path(frontend_path).suffix:
+        raise HTTPException(status_code=404, detail="Not found")
+    return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 app.mount("/assets", StaticFiles(directory=FRONTEND / "src"), name="assets")

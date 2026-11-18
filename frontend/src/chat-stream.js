@@ -19,11 +19,11 @@ function protocolError() {
 /** POST SSE client. No automatic retry: repeating a POST can execute tools twice. */
 export async function streamChat({
   message, sessionId, signal, onEvent = () => {},
-  url = "/api/v1/chat/stream", fetchImpl = globalThis.fetch,
+  url = "/api/v1/chat/stream", fetchImpl = globalThis.fetch, headers = {},
 }) {
   const response = await fetchImpl(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+    headers: { ...headers, "Content-Type": "application/json", Accept: "text/event-stream" },
     body: JSON.stringify({ message, ...(sessionId ? { session_id: sessionId } : {}) }),
     signal,
   });

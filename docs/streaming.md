@@ -1,5 +1,7 @@
 # SSE 流式对话
 
+完整 Vue 系统位于 `/app/`，参见 [前端开发文档](frontend.md)。本页 `/chat` 保留为基础 SSE 验证页面。
+
 ## 启动和验证
 
 项目根目录执行（Python 3.11+，Node.js 22+）：
