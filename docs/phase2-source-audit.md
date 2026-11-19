@@ -4,7 +4,7 @@
 
 ## 1. 固定依据与审查方法
 
-AgentCore 基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。本次未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
+AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。首轮 Task 2.1 材料提交为 `0078727`，本轮继续复核同一运行代码并补充证据；两个批次均未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
 
 | 快照 | tracked files | SHA-256 | License |
 | --- | --- | --- | --- |
@@ -83,6 +83,32 @@ AgentCore 基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。本次未�
 | N46 | [references/nanobot/nanobot/utils/runtime.py](../references/nanobot/nanobot/utils/runtime.py#L108) | `repeated_external_lookup_error` | 已有相同 web_search/web_fetch 目标节流。 |
 | N47 | [references/nanobot/nanobot/utils/runtime.py](../references/nanobot/nanobot/utils/runtime.py#L171) | `repeated_workspace_violation_error` | 已有相同目标越界重试提示。 |
 | N48 | [references/nanobot/nanobot/config/schema.py](../references/nanobot/nanobot/config/schema.py#L401) | `MCPServerConfig` | 真实 transport/header/env/timeout/enabled_tools 配置。 |
+| N49 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L2016) | `AgentLoop._dispatch_command` | 命令阶段先于 BUILD/RUN；不会经过 AgentRunner Hooks。 |
+| N50 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1943) | `AgentLoop._restore_turn` | disabled_tools 创建新的普通 Registry，但保留原 Tool 引用。 |
+| N51 | [references/nanobot/nanobot/command/router.py](../references/nanobot/nanobot/command/router.py#L167) | `CommandRouter.dispatch` | 直接 SDK 只走 exact/prefix，与 priority dispatch 区分。 |
+| N52 | [references/nanobot/nanobot/command/router.py](../references/nanobot/nanobot/command/router.py#L42) | `normalize_command_text` | 大小写、空白和 /cmd@bot 的规范化需复用 native。 |
+| N53 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L850) | `register_core_commands` | 即使工具关闭，核心 slash commands 仍会被注册。 |
+| N54 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L268) | `cmd_compact` | 命令直接调用 Consolidator，可跳过 Runner 模型 Hook。 |
+| N55 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L232) | `cmd_new` | 重置 native session，并可能调度摘要归档。 |
+| N56 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L369) | `cmd_dream` | 直接 asyncio.create_task，不经 loop.schedule_background。 |
+| N57 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L788) | `cmd_trigger` | 直接在 workspace 写入本地触发器，绕过 Tool.execute。 |
+| N58 | [references/nanobot/nanobot/command/user_shell.py](../references/nanobot/nanobot/command/user_shell.py#L10) | `cmd_user_shell` | 要求可信 websocket 元数据及 ExecTool 类型；默认平台无法执行 Shell。 |
+| N59 | [references/nanobot/nanobot/agent/memory.py](../references/nanobot/nanobot/agent/memory.py#L538) | `MemoryStore.build_dream_tools` | 独立 Registry，显式创建读写文件与 apply_patch 工具，不依赖主工具开关。 |
+| N60 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L1616) | `MCPProvider._attach_reconnect_handlers` | 通过 _MCPWrapperBase 实例类型检查设置重连。 |
+| N61 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L1716) | `_tool_belongs_to_server` | 原生类型识别服务器；普通代理会退到可能失效的名称前缀判断。 |
+| N62 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L537) | `_MCPWrapperBase._refresh_session_after_termination` | 重连返回的 Tool 也必须保持 _MCPWrapperBase 类型。 |
+| N63 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1653) | `AgentLoop._aclose_unlocked` | 等待追踪的后台任务无内部总期限，随后逐项关闭资源。 |
+| N64 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1713) | `AgentLoop.schedule_background` | 仅通过此入口注册的任务纳入 _background_tasks 集合。 |
+| N65 | [references/nanobot/nanobot/sdk/streaming.py](../references/nanobot/nanobot/sdk/streaming.py#L84) | `RunStream.aclose` | 取消并等待 SDK Task，本方法本身没有硬性超时。 |
+| N66 | [references/nanobot/nanobot/session/types.py](../references/nanobot/nanobot/session/types.py#L42) | `SessionTypes.public_history` | public_history 是 native 类型可见性，不是平台 user 授权。 |
+| N67 | [references/nanobot/nanobot/session/history.py](../references/nanobot/nanobot/session/history.py#L277) | `SessionHistoryReader.read` | 按 native public_history 与当前 session 排除过滤。 |
+| N68 | [references/nanobot/nanobot/providers/base.py](../references/nanobot/nanobot/providers/base.py#L578) | `LLMProvider._record_llm_call` | observer 在调用后发生，抛普通异常被隔离。 |
+| N69 | [references/nanobot/nanobot/providers/fallback_provider.py](../references/nanobot/nanobot/providers/fallback_provider.py#L718) | `FallbackProvider._call_provider` | 一般控制类 RuntimeError 被转成模型错误；需显式透传协议。 |
+| N70 | [references/nanobot/nanobot/sdk/streaming.py](../references/nanobot/nanobot/sdk/streaming.py#L174) | `SDKStreamingHook.before_execute_tools` | 在整个批次实际准入前就为所有 tool calls 发 tool.started。 |
+| N71 | [references/nanobot/nanobot/llm_usage/types.py](../references/nanobot/nanobot/llm_usage/types.py#L8) | `LLMUsage` | 已有 reported/estimated 分区、cache/request_count；应直接复用。 |
+| N72 | [references/nanobot/nanobot/agent/runner.py](../references/nanobot/nanobot/agent/runner.py#L371) | `AgentRunner._initial_transcript_and_compaction` | 实际 Runner 必须提供 consolidate_history，初始消息两模式互斥。 |
+| N73 | [references/nanobot/nanobot/agent/tools/message.py](../references/nanobot/nanobot/agent/tools/message.py#L141) | `MessageTool.execute` | 消息发送是 bus 投递，SDK 单独装配不代表接通平台 SSE。 |
+| N74 | [references/nanobot/nanobot/session/location.py](../references/nanobot/nanobot/session/location.py#L26) | `SessionLocation.__init__` | sessions_root 下还按 workspace ID 划分原生存储命名空间。 |
 | L01 | [references/learn-claude-code/s03_permission/code.py](../references/learn-claude-code/s03_permission/code.py#L203) | `check_permission` | 实际工具执行之前的 deny/rules/ask 教学管线。 |
 | L02 | [references/learn-claude-code/s04_hooks/code.py](../references/learn-claude-code/s04_hooks/code.py#L142) | `trigger_hooks` | 教学 Hook 返回值可阻断，与 nanobot 返回 None 的协议不同。 |
 | L03 | [references/learn-claude-code/s06_subagent/code.py](../references/learn-claude-code/s06_subagent/code.py#L276) | `run_subagent` | 独立上下文和受限工具的教学子 Agent。 |
@@ -120,7 +146,7 @@ API 通过平台 user/tenant/Agent 归属检查；native session key 为 `agentc
 
 当 prepare_call 返回 tool 实例时，实际执行不进入 Registry.execute [N16]。原生参数错误发生于单工具 before Hook 之前，因此只靠该 Hook 计数会漏掉无效调用。执行过程中普通异常/ToolResult.error 转换为模型可见错误，不自动结束整次 run。`before_execute_tool` 位于执行 try 外，reraise Hook 在该位置可以阻断，但工厂存在性、其他直接入口及子 Agent 覆盖仍需独立保证。
 
-并发批次按 native `concurrency_safe` 划分；批次异常会取消并等待兄弟 Task，结算已完成调用。平台包装必须尊重这一协议，不能对 native batch 外再嵌套一套无限并行。
+并发批次按 native `concurrency_safe` 划分；批次异常会取消并等待兄弟 Task，结算已完成调用。平台执行适配必须尊重这一协议，不能对 native batch 外再嵌套一套无限并行。
 
 ### 3.3 子 Agent 与异步所有权
 
@@ -156,6 +182,53 @@ API 通过平台 user/tenant/Agent 归属检查；native session key 为 `agentc
 
 `ToolObservationHook [A09] → RunTrace.tool_start/end` 已观察主 Agent 工具；OpenAI-compatible 原生集成生成 Generation；Anthropic Provider 事后 observer 建 Generation。默认主 Hook 不会自动出现在子 Agent，未来子工具观测应补齐而非重复主工具 Span。现有 exporter 只放行固定状态/数值及身份字段 [A12]，新增 Harness metadata 不修改白名单会被丢弃。
 
+### 3.7 命令分流：可达性与实际副作用
+
+普通 SDK 请求依次执行 `_restore_turn → _compact_session → _dispatch_command → BUILD → RUN` [N49/N50]。命令在 Runner 前分流，因此即使提供 `reraise=True` 的 before_run Hook 也不能阻止命令处理。平台没有关闭核心 command 注册 [N53]；调用 SDK 时仍使用默认 cli channel，不代表这是一条运维管理员专用输入通道。
+
+| 输入/路径 | 当前 SDK 直接调用的行为 | 审查结论 |
+| --- | --- | --- |
+| `/help`、`/skill` | native 直接生成文本，不进 Runner | Hook 缺席不等于异常，模型运行与命令运行必须分别准入 |
+| `/trigger <name>`，含空白和 `@bot` 变体 | `cmd_trigger` 创建 workspace/triggers 下的持久记录 [N52/N57] | 实测真实 SDK 可达，exec/file/web 关闭也会写入；不表示平台启动了 trigger 消费服务 |
+| `/compact` | 直接 `compact_idle_session` [N54] | 需要独立输入授权和模型预算，不依赖 Runner Hook |
+| `/new` | 重置 native 会话并可能调度 archive [N55] | 与平台新建 ChatSession 不同，不能直接当作前端“新对话” |
+| `/model` | native 会话 preset 查询/切换 | 当前平台只配置 default；不是任意模型切换能力，也不是平台模型配置 CRUD |
+| `/goal ...`、`/cancel_goal` | 注册于 Goal assembly，可能扩展输入/变更持久 Goal | 禁用 Goal Tool 不会移除这些命令，需一起准入 |
+| `/dream` | 返回 Dreaming，同时直接 create_task [N56] | 可创建另一个 ephemeral run，使用独立的文件工具 [N59]；有历史输入时可能调用模型和写 memory/Skills |
+| `/dream-restore ...` 等 | handler 可能读取/修改 Agent 共享记忆 | 不是当前 ChatSession 私有操作，需要明确管理权限；本次不触发真实恢复 |
+| `/__shell ...` | 当前 cli 请求缺可信 websocket 元数据，返回拒绝 [N58] | 已测试不可执行 Shell；不能将 command 已注册写成“file/exec关闭仍能执行shell” |
+| `/restart`、`/stop` | 只 priority 注册，SDK 当前 `_dispatch_command` 调用非 priority `dispatch` [N51/N53] | 不能由注册表推导 SDK 可重启进程；本次未调用重启 handler。`/status` 同时 exact 注册，与它们不同 |
+| 未注册的 `/absolute/path` | native command_name 为 None，继续作为模型文本 | 准入不能简单拒绝所有 slash 前缀，必须复用 native 命令识别 |
+
+核心命令 `cmd_dream` 的内部 task 不经过 `schedule_background`，而 native close 只等待追踪集合；命令阶段还不在普通 run Hook 的覆盖范围。`ephemeral=True` 默认跳过 registered/turn extra hooks [N09]，所以“运行临时，不落库”不等于“依然执行强制 Hook”。现有 SDK 使用 persistent SessionPolicy 时还有独立 disabled_tools 限制视图 [N50]，这一步会重新创建 Registry，需要传递强制执行策略。
+
+本次命令行为验证只在临时 workspace 中执行帮助、创建一个无害 trigger、验证 shell 拒绝。Dream 调度探针仅捕获并立即关闭待调度协程，不启动真实 Dream。其模型/文件副作用是依据 handler 和 build_dream_tools 源码确认的条件路径，不能描述成已经执行的业务攻击。
+
+### 3.8 通用 Tool 代理的原生兼容性反例
+
+首轮提出的通用注册包装存在以下可复现问题：
+
+1. `MCPProvider._attach_reconnect_handlers` 只对 `_MCPWrapperBase` 实例设置回调 [N60]。普通 `Tool` 代理即使有 `__getattr__` 也无法通过该类型判断。
+2. `_refresh_session_after_termination` 要求刷新后返回对象仍为 `_MCPWrapperBase` [N62]，因此“仅手动转发 set_reconnect_handler”不足以解决。
+3. `_tool_belongs_to_server` 对原生 MCP Tool 使用 `_server_name`，对未知对象退到名称前缀 [N61]。真实 wrapper 将长名称限制到 64 字符并加哈希；代理后的名称可能不再包含完整 server 前缀，因此服务归属和 close/unregister 都会失效。本次用 80 字符 server 名、假 session（不发任何 RPC）复现：原生对象可正确识别/设置回调，代理对象不可，aclose 后留下注册项。
+4. trusted shell 命令要求具体 ExecTool 并调用另一个方法 [N58]；Tool 基类自己的 read_only 等实现也不会经 `__getattr__` 转发。不能宣称一个通用代理可兼容全部原生 API。
+
+据此撤回通用包装为主方案的建议，采用主设计 U0：保留 native Tool，最小扩展统一执行 seam，并让 SessionPolicy 的过滤 Registry 保留同一准入。当前代码没有 U0 的新方法；本次没有实施任何 native 补丁。双 Registry 镜像、动态伪造类型和全局 monkeypatch 不作为退路。
+
+### 3.9 清理总期限、计量与展示语义
+
+`AgentLoop._aclose_unlocked` 会等待 `_background_tasks` 完成后再关闭子 Agent/exec/provider/session [N63/N64]。该等待没有内部总超时；`RunStream.aclose` 同样取消后直接等待任务 [N65]。当前平台又在 shield 内 await bot.aclose，所以“已有 shield”和“已有有界关闭”不能互换。本次真实 bot 探针创建仅等待 Event 的受追踪任务，证明 close 在 Event 释放前保持等待，释放后正常完成；未人为制造无法回收的任务。
+
+native Provider observer [N68] 是已执行调用后的 fail-open 通知。本次假 Provider 走真实 base safe/retry 后，observer 抛 RuntimeError 仍返回成功，且外部调用计数已增加；另外普通控制类 RuntimeError 在 base/fallback [N69] 中被转换成模型错误。真实 Runner + fake Provider 的 retry 探针证明：一次 before_model_request 对应两次 Provider 尝试。这些结论均不需要真实模型额度。
+
+`SDKStreamingHook.before_execute_tools` 在执行/校验之前给整批请求发送 `tool.started` [N70]。这表示模型已请求，不是准入完成或副作用开始；治理事件/UI/工具 Span 必须区分 requested、admitted/executing 和 blocked。将模型计划、执行事实和计量来源混为一体会导致拦截动作仍显示“已执行”。
+
+### 3.10 数据范围实证与原生已有防线
+
+原生不是完全没有历史可见性规则：SessionTypes.public_history [N66] 排除不公开的 native 类型，HistoryReader 排除当前 session、隐藏和 command 消息 [N67]；这些规则不是 AgentCore 的 tenant/user RBAC。临时 SessionManager 探针存储 synthetic 用户 B 的公开会话和一个未知私有 native 类型，会话 A 的 RequestContext.attributes 带 synthetic 用户 A 后，read/search 仍能看到 B 的 canary，私有 native 类型则被拒。证明 user attributes 不会自动授权过滤，同时确认 native 原有过滤仍有效。没有读取真实用户会话，也没有进行数据库/API 渗透。
+
+绑定 config 的 parent 决定 runtime_data_dir，SessionLocation 还在 sessions_root 下按 workspace ID 划分存储 [N74]。因此精确边界是 tenant/agent 实例内的同一个 workspace 命名空间，不能将文件位置扁平化理解为只有一个 sessions.json；这一附加 namespace 同样不含平台 user ID。Agent 的 MEMORY/SOUL/Skills 文件位于共享 workspace；关闭 nanobot logger 不会对原生 SQLite/工具结果文件自动脱敏，原生数据仍应视为内部敏感数据，不纳入公开历史/Trace。
+
 ## 4. 参考实现对照与可借鉴边界
 
 | 主题 | Learn Claude Code 实际实现 | DeerFlow 实际实现 | AgentCore 采用方式 |
@@ -179,8 +252,8 @@ Learn 的全局 HOOKS、控制台权限询问、教学 mock MCP 和同步预算�
 | ID | 证据与触发条件 | 影响与建议 | 后续证明方式 |
 | --- | --- | --- | --- |
 | F01 | N07–N09；普通 Hook 抛 Exception、factory 构造异常 | 只靠 Hook 拒绝可能被忽略；预构造强制策略，执行前独立判定 | 本次探针覆盖默认隔离与 reraise；2.3/2.4 补工厂缺失 fail closed |
-| F02 | N14–N16；只覆写 Registry.execute | 正常 Runner 绕过；注册时 Tool 装饰 | 本次真实 execute_tool_calls 证明 Registry.execute 未调用；2.4 验证副作用为零 |
-| F03 | A05/A13/N25–N27/N33；两用户共用 shared Agent | native session/Agent memory 作用域与 API user 范围不同；默认不开放跨会话操作并复核共享 memory | 本次为源码推导，未对真实用户做越权读取；2.4/2.7 使用双测试身份验证真实模型输入 |
+| F02 | N14–N16；只覆写 Registry.execute | 正常 Runner 绕过；U0 统一执行准入 | 本次真实 execute_tool_calls 证明 Registry.execute 未调用；2.4 验证副作用为零 |
+| F03 | A05/A13/N25–N27/N33/N66/N67；两用户共用 shared Agent | native public_history 与 API user 范围不同；默认不开放跨会话操作并复核共享 memory | 本次 synthetic native 会话探针已复现；未读取真实用户数据；2.4/2.7 再验证双身份 API/模型输入 |
 | F04 | N19/N20；父级注入 Registry/Hook | 子任务不继承，可能绕过工具和预算 | 本次装配探针确认独立 Registry；2.4 接入 U1 后跑子任务真实调用 |
 | F05 | N10/N12/N23/N24；Goal/续跑/迭代耗尽 | max_iterations 不能等于硬预算；独立模型准入 | 2.5 模拟持久 Goal 和收尾请求，看 Provider 计数 |
 | F06 | N37–N45；摘要/retry/fallback/内部发送 | Token/尝试少计或控制异常被转换；区分 logical/attempt/wire | 2.5 对各入口受控 HTTP 计数；Provider 覆盖清单不能遗漏 |
@@ -189,11 +262,14 @@ Learn 的全局 HOOKS、控制台权限询问、教学 mock MCP 和同步预算�
 | F09 | A09–A12/N38；增加 Hook 或覆盖 observer | 重复 Generation/Token、丢新字段、敏感数据出口 | 2.11 Span/usage 精确断言和 OTLP canary |
 | F10 | N46/N47/D05/D06；同工具多次调用 | 重建已有防护或误判合法 polling | 2.6 正反例、局部窗口、成功重置、参数差异 |
 | F11 | N32/N33/L04/D09；Skill enabled/覆盖/prompt 注入 | 指令被误当权限；不可用 Skill 仍提示工具可用 | 2.9 受控发布、显式调用、disabled、未授权工具拒绝 |
-| F12 | A06 及 frontend/src/chat-stream.js；新增 SDK/平台事件 | unknown 事件被丢弃；终态与 UI 可能不一致 | 2.10 同步改 DTO/解析/store，SSE及浏览器测试 |
+| F12 | A06/N70 及 frontend/src/chat-stream.js；新增平台事件 | unknown 被丢；native started 不等于实际执行 | 2.10 同步 DTO/解析/store，验证 requested/blocked/执行事实 |
 | F13 | A03/A05/N33–N37；模型窗口默认值/共享记忆/大结果失败 | 输入过大、跨用户模型信息泄露或上下文损坏 | 2.7 窗口、配对、存储失败和数据作用域测试 |
-| F14 | 快照 manifest/N04/N19/N20；替换同版本 SDK | 接口漂移且缺上游追溯；不能以版本号替代指纹 | 本次 81 个 AST 锚点；后续补丁独立记录并重建 hash |
+| F14 | 快照 manifest/N04/N19/N20；替换同版本 SDK | 接口漂移且缺上游追溯；不能以版本号替代指纹 | 本次 107 个 AST 锚点；后续补丁独立记录并重建 hash |
+| F15 | N49/N51–N59；命令在 Runner 前分流 | trigger/重置/摘要/独立 Dream 越过工具级约束 | 无害命令探针已复现；2.4 SDK 输入前统一命令准入 |
+| F16 | N50/N60–N62；通用代理和受限视图 | MCP重连/归属/关闭失效，或过滤时丢 interceptor | 通用代理反例已复现；U0 保留原生实例并传递准入 |
+| F17 | A05/N56/N63–N65；裸task/无限等待 | close 无总期限或遗漏后台任务；不能仅靠 shield 保证释放 | 追踪/等待行为探针已验证；2.2/2.5 定义所有权、清理期限和不可复用状态 |
 
-F03 是源码推导出的隔离缺口，尚未进行业务数据渗透测试；F07 的动态 MCP 旁路是启用后需要预防的风险，当前平台 MCP 没有运行。风险标识不能写成已经修复或已经发生的事故。
+F03 已有 synthetic native 复现，仍未进行业务数据渗透；F07 的动态 MCP 旁路是启用后需要预防的风险，当前平台 MCP 没有运行；F16 是本次拒绝的设计方案兼容性问题，当前没有部署该代理。风险标识不能写成已经修复或已经发生的事故。
 
 ## 6. 本次行为探针与限制
 
@@ -202,7 +278,12 @@ F03 是源码推导出的隔离缺口，尚未进行业务数据渗透测试；F
 1. 工具调度：普通 Registry 子类记录 execute 调用；真实 execute_tool_calls 执行一个无外部副作用的测试工具，证明 Runner 路径直达 Tool，Registry.execute 计数为零。
 2. Hook 语义：同一工具前置 Hook 默认异常隔离后仍执行，reraise=True 时异常传播且工具执行计数为零。
 3. 平台实际装配：临时 workspace + 无效本机模型地址（不发送请求），确认 7 个主工具、空子 Registry、MCPProvider 未装配及迭代参数 20；finally 关闭 bot。
-4. 81 个源码符号和行号、两个审查文档本地链接由测试自动解析验证，缺失引用会失败。
+4. 107 个源码符号和行号、两个审查文档本地链接由测试自动解析验证，缺失引用会失败。
+5. 真实 SDK 的命令分流、独立 Dream 文件工具构建、factory 失败/ephemeral 跳过行为，以及无网络的 MCP 代理身份反例。
+6. 临时 SessionManager 中原生可见性与平台 user attributes 不等价的 synthetic canary 验证。
+7. 真实 Provider 基类/Runner 的 observer 容错、逻辑请求与 retry 次数差异、base/fallback 错误转换。
+8. Dream handler 的任务创建入口与真实 bot 的追踪后台关闭等待语义。调度探针截获/关闭协程，等待探针在 finally 释放 Event 并等待 close 完成。
+9. SDK 批次流 Hook 在工具查找/准入前已发 started：未注册工具也会出现此请求事件，执行计数仍为零。所有探针先验证实际 import 来自本项目固定 editable 目录，避免误测同版本的其他 SDK 安装。
 
 这些探针记录当前快照的事实；将来实施 U1 等补丁后应同步更新本审查的“当前/已实施”状态及断言，不能为了让旧探针通过而保留已修复旁路。测试不证明任意外部插件/Provider/MCP 的行为，也不替代阶段业务验收。全部结果及环境限制见主设计第 16 节。
 
@@ -210,4 +291,4 @@ F03 是源码推导出的隔离缺口，尚未进行业务数据渗透测试；F
 
 三份 [nanobot 许可证](../references/nanobot/LICENSE)、[Learn Claude Code 许可证](../references/learn-claude-code/LICENSE)、[DeerFlow 许可证](../references/deer-flow/LICENSE) 均保留原文与版权。本次没有复制原实现进入平台功能代码，也没有更改参考快照。
 
-后续优先 public SDK/adapter。U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 文档与测试独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.1 人工审查通过前，不启动 Task 2.2。
+后续优先 public SDK/adapter。U0/U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 文档与测试独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.1 人工审查通过前，不启动 Task 2.2。
