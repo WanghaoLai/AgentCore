@@ -14,6 +14,30 @@ import pytest
 
 
 @pytest.fixture
+def transport_chat():
+    """Isolate HTTP transport tests from platform authentication/persistence."""
+    from uuid import uuid4
+
+    from app.api.contracts import ChatRequest
+    from app.main import app
+    from app.runtime.types import RunRequest
+    from app.services.chat import ChatRun, prepare_chat
+    from fastapi import Request
+
+    async def prepare(payload: ChatRequest, request: Request):
+        return ChatRun(
+            request.app.state.runtime,
+            RunRequest(payload.message, str(payload.session_id or uuid4())),
+        )
+
+    app.dependency_overrides[prepare_chat] = prepare
+    try:
+        yield
+    finally:
+        app.dependency_overrides.pop(prepare_chat, None)
+
+
+@pytest.fixture
 def sdk(monkeypatch):
     root = Path(__file__).resolve().parents[2] / "references" / "nanobot" / "nanobot"
     for name, path in {

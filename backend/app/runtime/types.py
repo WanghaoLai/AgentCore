@@ -4,11 +4,25 @@ from typing import Any, Literal
 from uuid import uuid4
 
 
+@dataclass(frozen=True)
+class RuntimeConfig:
+    tenant_id: str
+    agent_id: str
+    provider: str
+    model: str
+    base_url: str | None = None
+    credential_ref: str | None = None
+    temperature: float = 0.7
+    max_tokens: int = 8192
+    system_prompt: str = ""
+
+
 @dataclass
 class RunRequest:
     message: str
     session_id: str
     run_id: str = field(default_factory=lambda: str(uuid4()))
+    config: RuntimeConfig | None = None
 
 
 @dataclass

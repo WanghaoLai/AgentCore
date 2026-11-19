@@ -2,7 +2,12 @@ from contextlib import asynccontextmanager
 
 import anyio
 
-from app.db.engine import create_database_engine, session_factory, verify_connection
+from app.db.async_engine import (
+    create_engine,
+    session_factory,
+    verify_connection,
+    verify_revision,
+)
 from app.db.settings import DatabaseSettings
 
 
@@ -14,10 +19,11 @@ async def database_lifespan(app):
     if not settings.enabled or settings.user is None:
         yield frozenset()
         return
-    engine = create_database_engine(settings)
+    engine = create_engine(settings)
     try:
         try:
-            await anyio.to_thread.run_sync(verify_connection, engine)
+            await verify_connection(engine)
+            await verify_revision(engine)
         except Exception:  # noqa: BLE001 - Connection exceptions can contain credentials.
             raise RuntimeError(
                 "Database connection failed; check local configuration"
@@ -30,4 +36,4 @@ async def database_lifespan(app):
         app.state.db_sessions = None
         app.state.db_engine = None
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(engine.dispose)
+            await engine.dispose()

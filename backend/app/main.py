@@ -1,47 +1,43 @@
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from uuid import UUID, uuid4
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.api.platform import router as platform_router
 from app.api.streaming import ChatStreamingResponse, event_stream
-from app.db.engine import verify_connection
+from app.db.async_engine import verify_connection
 from app.db.lifecycle import database_lifespan
-from app.runtime.adapters.nanobot import (
-    NanobotRuntimeAdapter,
-)
-from app.runtime.privacy import credential_values
-from app.runtime.types import RunRequest
+from app.runtime.configured import ConfiguredNanobotRuntime
+from app.services.chat import ChatRun, prepare_chat, recover_interrupted
+from app.settings import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-WORKSPACE = PROJECT_ROOT / ".local" / "workspace"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    from nanobot import Nanobot
-    from nanobot.config.loader import load_config, resolve_config_env_vars
+    import nanobot  # Verify the real SDK is installed, without starting a provider.
+    from dotenv import load_dotenv
+    from nanobot.config.home import set_home_path
 
-    config = resolve_config_env_vars(load_config())
-    secrets = credential_values(config.model_dump()) | credential_values(
-        dict(os.environ)
-    )
-
-    WORKSPACE.mkdir(parents=True, exist_ok=True)
-
-    async with (
-        database_lifespan(app) as database_secrets,
-        Nanobot.from_config(workspace=WORKSPACE) as bot,
-    ):
-        app.state.runtime = NanobotRuntimeAdapter(
-            bot, secrets=secrets | database_secrets
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+    load_dotenv(PROJECT_ROOT / "backend/.env", override=False)
+    settings = Settings()
+    app.state.settings = settings
+    app.state.signing_key = settings.signing_key()
+    set_home_path(settings.data_dir / "nanobot")
+    async with database_lifespan(app) as database_secrets:
+        if app.state.db_sessions is not None:
+            await recover_interrupted(app.state.db_sessions)
+        app.state.runtime = ConfiguredNanobotRuntime(
+            settings.data_dir, database_secrets | {app.state.signing_key}
         )
-
+        app.state.sdk_version = nanobot.__version__
         yield
 
 
@@ -52,13 +48,32 @@ app = FastAPI(
 )
 
 
-class ChatRequest(BaseModel):
-    message: str = Field(
-        min_length=1,
-        max_length=20000,
+app.include_router(platform_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exception):
+    # Pydantic's default HTTP response repeats submitted passwords/tokens in `input`.
+    return JSONResponse(
+        status_code=422,
+        content={
+            "detail": [
+                {
+                    "loc": list(error["loc"]),
+                    "type": error["type"],
+                    "msg": "Invalid value",
+                }
+                for error in exception.errors()
+            ]
+        },
     )
 
-    session_id: UUID | None = None
+
+@app.exception_handler(SQLAlchemyError)
+async def database_error(_request, _exception):
+    return JSONResponse(
+        status_code=503, content={"detail": "Database operation failed"}
+    )
 
 
 @app.get("/")
@@ -77,12 +92,12 @@ async def health():
 
 
 @app.get("/health/db")
-def database_health(request: Request):
+async def database_health(request: Request):
     engine = getattr(request.app.state, "db_engine", None)
     if engine is None:
         raise HTTPException(status_code=503, detail="Database is not configured")
     try:
-        verify_connection(engine)
+        await verify_connection(engine)
     except Exception:  # noqa: BLE001 - Do not expose MySQL exceptions or credentials.
         raise HTTPException(status_code=503, detail="Database is unavailable") from None
     return {"status": "ok", "database": "agentcore"}
@@ -90,22 +105,10 @@ def database_health(request: Request):
 
 @app.post("/api/v1/chat")
 async def chat(
-    payload: ChatRequest,
-    request: Request,
+    prepared: Annotated[ChatRun, Depends(prepare_chat)],
 ):
-
-    session_id = str(payload.session_id or uuid4())
-
     try:
-        result = await request.app.state.runtime.run(
-            RunRequest(
-                message=payload.message,
-                session_id=session_id,
-            )
-        )
-
-        return result
-
+        return await prepared.run()
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -114,12 +117,10 @@ async def chat(
 
 
 @app.post("/api/v1/chat/stream", response_class=ChatStreamingResponse)
-async def chat_stream(payload: ChatRequest, request: Request):
-    run = RunRequest(
-        message=payload.message,
-        session_id=str(payload.session_id or uuid4()),
+async def chat_stream(prepared: Annotated[ChatRun, Depends(prepare_chat)]):
+    return ChatStreamingResponse(
+        event_stream(prepared, prepared.request), on_close=prepared.close
     )
-    return ChatStreamingResponse(event_stream(request.app.state.runtime, run))
 
 
 FRONTEND = PROJECT_ROOT / "frontend"
@@ -127,7 +128,7 @@ FRONTEND = PROJECT_ROOT / "frontend"
 
 @app.get("/chat", include_in_schema=False)
 async def chat_page():
-    return FileResponse(FRONTEND / "legacy.html")
+    return RedirectResponse("/app/workbench")
 
 
 @app.get("/app", include_in_schema=False)

@@ -10,6 +10,8 @@ from app.main import app
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
 from app.runtime.types import RunEvent, RunRequest
 
+pytestmark = pytest.mark.usefixtures("transport_chat")
+
 
 def decode_events(body):
     events = []
@@ -69,7 +71,9 @@ def test_post_sse_contract_and_static_chat(sdk, bot_factory, monkeypatch):
             assert normal.status_code == 200 and normal.json()["content"] == "done"
             assert (await client.get("/health")).json() == {"status": "ok"}
             page = await client.get("/chat")
-            assert page.status_code == 200 and "/assets/chat.js" in page.text
+            assert (
+                page.status_code == 307 and page.headers["location"] == "/app/workbench"
+            )
             assert (await client.get("/assets/chat-stream.js")).status_code == 200
             schema = (await client.get("/openapi.json")).json()
             assert (

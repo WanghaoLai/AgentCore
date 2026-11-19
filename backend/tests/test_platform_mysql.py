@@ -1,0 +1,601 @@
+"""Real MySQL + HTTP API acceptance. Only generated scratch databases are dropped."""
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import jwt
+import pytest
+from alembic import command
+from alembic.config import Config
+from app import main
+from app.auth import password_hasher
+from app.db.async_engine import create_engine, session_factory
+from app.db.engine import create_database_engine
+from app.db.migrate import apply_schema
+from app.db.schema import (
+    Membership,
+    Message,
+    Tenant,
+    User,
+)
+from app.db.settings import DatabaseSettings
+from app.runtime.types import RunEvent, RunResult
+from app.settings import Settings
+from sqlalchemy import inspect, select, text
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("AGENTCORE_MYSQL_TEST") != "1",
+    reason="Requires local disposable MySQL databases",
+)
+
+
+@pytest.fixture(scope="module")
+def mysql_name():
+    settings = DatabaseSettings()
+    admin = create_database_engine(settings)
+    name = "agentcore_test_" + uuid4().hex
+    with admin.begin() as connection:
+        connection.execute(
+            text(
+                f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+        )
+    legacy = create_database_engine(settings.model_copy(update={"database": name}))
+    try:
+        apply_schema(legacy, expected_database=name)
+        with legacy.begin() as connection:
+            config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+            config.attributes["connection"] = connection
+            command.upgrade(config, "head")
+            command.upgrade(config, "head")
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0002_frontend_fields"
+            )
+            assert connection.scalar(text("SELECT COUNT(*) FROM roles")) == 4
+            assert "starred" in {
+                c["name"] for c in inspect(connection).get_columns("sessions")
+            }
+        # Exercise the real async migration entry point and named lock as well.
+        online_config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+        online_config.attributes["settings"] = settings.model_copy(
+            update={"database": name}
+        )
+        command.upgrade(online_config, "head")
+        yield name
+    finally:
+        legacy.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f"DROP DATABASE `{name}`"))
+        admin.dispose()
+
+
+class Runtime:
+    secrets = frozenset({"credential-known"})
+
+    async def run(self, request):
+        return RunResult("公开回答", request.session_id)
+
+    async def stream(self, request):
+        yield RunEvent("run.started", request.run_id, request.session_id)
+        yield RunEvent(
+            "text.delta", request.run_id, request.session_id, {"delta": "公开回答"}
+        )
+        if request.message == "fail":
+            yield RunEvent.failed(request)
+        else:
+            yield RunEvent(
+                "run.completed",
+                request.run_id,
+                request.session_id,
+                {
+                    "content": "公开回答",
+                    "usage": {"input_tokens": 2, "output_tokens": 3, "total_tokens": 5},
+                },
+            )
+
+
+@pytest.fixture
+def platform(mysql_name, monkeypatch, tmp_path):
+    @asynccontextmanager
+    async def setup(runtime=None):
+        engine = create_engine(
+            DatabaseSettings().model_copy(update={"database": mysql_name})
+        )
+        factory = session_factory(engine)
+        settings = Settings(data_dir=tmp_path)
+        monkeypatch.setitem(main.app.state._state, "db_sessions", factory)
+        monkeypatch.setitem(main.app.state._state, "settings", settings)
+        monkeypatch.setitem(main.app.state._state, "signing_key", "test-key-" * 8)
+        monkeypatch.setitem(main.app.state._state, "runtime", runtime or Runtime())
+        monkeypatch.setenv("TEST_MODEL_API_KEY", "credential-known")
+        suffix = uuid4().hex
+        emails = {}
+        users = {}
+        async with factory() as db:
+            tenant = Tenant(name="本地测试", slug=suffix)
+            db.add(tenant)
+            await db.flush()
+            for role in ("owner", "member", "viewer"):
+                user = User(
+                    email=f"{role}-{suffix}@example.test",
+                    display_name=role,
+                    password_hash=password_hasher.hash(" Strong password 123! "),
+                )
+                db.add(user)
+                await db.flush()
+                db.add(Membership(tenant_id=tenant.id, user_id=user.id, role_code=role))
+                emails[role] = user.email
+                users[role] = user.id
+            await db.commit()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(main.app), base_url="http://test"
+        ) as client:
+            tokens = {}
+            for role, email in emails.items():
+                response = await client.post(
+                    "/api/v1/auth/login",
+                    json={"email": email, "password": " Strong password 123! "},
+                )
+                assert response.status_code == 200, response.text
+                assert "HttpOnly" in response.headers["set-cookie"]
+                tokens[role] = {
+                    "Authorization": "Bearer " + response.json()["access_token"]
+                }
+            try:
+                yield client, tokens, factory, tenant.id, users
+            finally:
+                await engine.dispose()
+
+    return setup
+
+
+MODEL = {
+    "name": "测试模型",
+    "provider": "OpenAI",
+    "model": "controlled-model",
+    "credential_ref": "env:TEST_MODEL_API_KEY",
+    "temperature": 0.4,
+    "max_tokens": 256,
+    "is_enabled": True,
+}
+
+
+async def create_graph(client, headers, model=None):
+    response = await client.post(
+        "/api/v1/model-configs", headers=headers, json=model or MODEL
+    )
+    assert response.status_code == 201, response.text
+    model = response.json()
+    response = await client.post(
+        "/api/v1/agents",
+        headers=headers,
+        json={
+            "name": "助手",
+            "model_config_id": model["id"],
+            "system_prompt": "Answer concisely in Chinese.",
+            "category": "数据分析",
+            "icon": "data",
+        },
+    )
+    assert response.status_code == 201, response.text
+    agent = response.json()
+    response = await client.post(
+        "/api/v1/sessions", headers=headers, json={"agent_id": agent["id"]}
+    )
+    assert response.status_code == 201, response.text
+    return model, agent, response.json()
+
+
+def test_auth_rbac_validation_and_current_membership(platform):
+    async def scenario():
+        async with platform() as (client, tokens, _factory, tenant, users):
+            client.cookies.clear()
+            assert (await client.get("/api/v1/agents")).status_code == 401
+            assert (
+                await client.post(
+                    "/api/v1/auth/login",
+                    json={"email": "missing@example.test", "password": "wrong"},
+                )
+            ).status_code == 401
+            response = await client.post(
+                "/api/v1/auth/login", json={"email": "bad", "password": "private-input"}
+            )
+            assert response.status_code == 422 and "private-input" not in response.text
+            response = await client.post(
+                "/api/v1/model-configs", headers=tokens["member"], json=MODEL
+            )
+            assert response.status_code == 403
+            assert (
+                await client.get(
+                    "/api/v1/users/me", headers={"Authorization": "Bearer invalid"}
+                )
+            ).status_code == 401
+            response = await client.patch(
+                "/api/v1/users/me",
+                headers=tokens["member"],
+                json={"display_name": "新名称"},
+            )
+            assert response.json()["display_name"] == "新名称"
+            response = await client.patch(
+                f"/api/v1/memberships/{users['member']}",
+                headers=tokens["owner"],
+                json={"status": "inactive"},
+            )
+            assert response.status_code == 200
+            assert (
+                await client.get("/api/v1/users/me", headers=tokens["member"])
+            ).status_code == 401
+            claims = {
+                "sub": users["owner"],
+                "tenant": tenant,
+                "iat": 1,
+                "exp": 2,
+                "iss": "agentcore",
+                "aud": "agentcore-local",
+            }
+            expired = jwt.encode(claims, "test-key-" * 8, algorithm="HS256")
+            assert (
+                await client.get(
+                    "/api/v1/users/me", headers={"Authorization": "Bearer " + expired}
+                )
+            ).status_code == 401
+
+    asyncio.run(scenario())
+
+
+def test_crud_stream_history_and_cross_user_access(platform):
+    async def scenario():
+        async with platform() as (client, tokens, _factory, _tenant, _users):
+            owner = tokens["owner"]
+            model, agent, session = await create_graph(client, owner)
+            session_id = session["id"]
+            assert (
+                await client.post(
+                    "/api/v1/chat/stream",
+                    headers=tokens["viewer"],
+                    json={"session_id": session_id, "message": "hi"},
+                )
+            ).status_code == 403
+            assert (
+                await client.get(
+                    f"/api/v1/sessions/{session_id}/messages", headers=tokens["member"]
+                )
+            ).status_code == 404
+            assert (
+                await client.post(
+                    "/api/v1/chat/stream",
+                    headers=tokens["member"],
+                    json={"session_id": session_id, "message": "hi"},
+                )
+            ).status_code == 404
+            response = await client.post(
+                "/api/v1/chat/stream",
+                headers=owner,
+                json={"session_id": session_id, "message": "hello credential-known"},
+            )
+            assert response.status_code == 200 and "run.completed" in response.text
+            history = (
+                await client.get(
+                    f"/api/v1/sessions/{session_id}/messages", headers=owner
+                )
+            ).json()
+            assert [m["role"] for m in history] == ["user", "assistant"]
+            assert history[0]["content"] == "hello [REDACTED]"
+            assert (
+                history[1]["content"] == "公开回答"
+                and history[1]["status"] == "completed"
+            )
+            assert history[1]["total_tokens"] == 5
+            response = await client.post(
+                "/api/v1/chat/stream",
+                headers=owner,
+                json={"session_id": session_id, "message": "fail"},
+            )
+            assert "run.failed" in response.text
+            history = (
+                await client.get(
+                    f"/api/v1/sessions/{session_id}/messages", headers=owner
+                )
+            ).json()
+            assert history[-1]["status"] == "failed"
+            assert (
+                await client.patch(
+                    f"/api/v1/sessions/{session_id}",
+                    headers=owner,
+                    json={"starred": True, "status": "archived"},
+                )
+            ).status_code == 200
+            assert (
+                await client.post(
+                    "/api/v1/chat",
+                    headers=owner,
+                    json={"session_id": session_id, "message": "archived"},
+                )
+            ).status_code == 409
+            assert (
+                await client.delete(f"/api/v1/agents/{agent['id']}", headers=owner)
+            ).status_code == 409
+            assert (
+                await client.delete(f"/api/v1/sessions/{session_id}", headers=owner)
+            ).status_code == 204
+            assert (
+                await client.delete(f"/api/v1/agents/{agent['id']}", headers=owner)
+            ).status_code == 204
+            assert (
+                await client.delete(
+                    f"/api/v1/model-configs/{model['id']}", headers=owner
+                )
+            ).status_code == 204
+
+    asyncio.run(scenario())
+
+
+def test_stream_close_and_restart_recovery_persist_terminal_states(platform):
+    from app.api.contracts import ChatRequest
+    from app.auth import Identity
+    from app.services.chat import prepare_chat, recover_interrupted
+    from fastapi import Request
+
+    async def scenario():
+        async with platform() as (client, tokens, factory, tenant, users):
+            _, _, session = await create_graph(client, tokens["owner"])
+            request = Request({"type": "http", "app": main.app})
+            async with factory() as db:
+                plan = await prepare_chat(
+                    ChatRequest(message="cancel", session_id=session["id"]),
+                    request,
+                    Identity(users["owner"], tenant, "owner"),
+                    db,
+                )
+            # A second request must see the committed active run even under REPEATABLE READ.
+            response = await client.post(
+                "/api/v1/chat/stream",
+                headers=tokens["owner"],
+                json={"session_id": session["id"], "message": "duplicate"},
+            )
+            assert response.status_code == 409
+            # Socket may close before even pulling the response generator.
+            await plan.close()
+            async with factory() as db:
+                rows = (
+                    await db.scalars(
+                        select(Message)
+                        .where(Message.session_id == session["id"])
+                        .order_by(Message.sequence)
+                    )
+                ).all()
+                assert (
+                    rows[-1].status == "cancelled"
+                    and rows[-1].error_code == "client_disconnected"
+                )
+            async with factory() as db:
+                plan = await prepare_chat(
+                    ChatRequest(message="restart", session_id=session["id"]),
+                    request,
+                    Identity(users["owner"], tenant, "owner"),
+                    db,
+                )
+            await recover_interrupted(factory)
+            async with factory() as db:
+                row = await db.scalar(
+                    select(Message).where(
+                        Message.run_id == plan.request.run_id,
+                        Message.role == "assistant",
+                    )
+                )
+                assert row.status == "failed" and row.error_code == "server_shutdown"
+
+    asyncio.run(scenario())
+
+
+def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
+    """Real SDK/provider HTTP execution; the controlled endpoint replaces only the external model."""
+    import json
+    import socket
+
+    import uvicorn
+    from app.runtime.configured import ConfiguredNanobotRuntime
+    from fastapi import FastAPI, Request
+    from fastapi.responses import StreamingResponse
+
+    async def scenario():
+        provider = FastAPI()
+        requests = []
+
+        @provider.post("/v1/chat/completions")
+        async def complete(request: Request):
+            payload = await request.json()
+            requests.append(payload)
+            if payload.get("stream"):
+
+                async def chunks():
+                    for delta in ("你好 ", "credential-", "known"):
+                        yield (
+                            "data: "
+                            + json.dumps(
+                                {
+                                    "id": "controlled",
+                                    "object": "chat.completion.chunk",
+                                    "created": 1,
+                                    "model": "controlled-model",
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"content": delta},
+                                            "finish_reason": None,
+                                        }
+                                    ],
+                                }
+                            )
+                            + "\n\n"
+                        )
+                    yield (
+                        "data: "
+                        + json.dumps(
+                            {
+                                "id": "controlled",
+                                "object": "chat.completion.chunk",
+                                "created": 1,
+                                "model": "controlled-model",
+                                "choices": [
+                                    {"index": 0, "delta": {}, "finish_reason": "stop"}
+                                ],
+                                "usage": {
+                                    "prompt_tokens": 10,
+                                    "completion_tokens": 3,
+                                    "total_tokens": 13,
+                                },
+                            }
+                        )
+                        + "\n\n"
+                    )
+                    yield "data: [DONE]\n\n"
+
+                return StreamingResponse(chunks(), media_type="text/event-stream")
+            return {
+                "id": "controlled",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "controlled-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": "你好 credential-known",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 3,
+                    "total_tokens": 13,
+                },
+            }
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(provider, lifespan="off", log_level="error", ws="none")
+        )
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(5):
+                while not server.started:
+                    await asyncio.sleep(0.01)
+            runtime = ConfiguredNanobotRuntime(tmp_path)
+            async with platform(runtime) as (client, tokens, _factory, _tenant, _users):
+                owner = tokens["owner"]
+                _, _, session = await create_graph(
+                    client,
+                    owner,
+                    {
+                        **MODEL,
+                        "provider": "OpenAI Compatible",
+                        "base_url": f"http://127.0.0.1:{port}/v1",
+                    },
+                )
+                response = await client.post(
+                    "/api/v1/chat/stream",
+                    headers=owner,
+                    json={"session_id": session["id"], "message": "第一轮"},
+                )
+                assert (
+                    response.status_code == 200
+                    and "event: run.completed" in response.text
+                ), response.text
+                assert (
+                    "credential-known" not in response.text
+                    and "[REDACTED]" in response.text
+                )
+                response = await client.post(
+                    "/api/v1/chat",
+                    headers=owner,
+                    json={"session_id": session["id"], "message": "第二轮"},
+                )
+                assert (
+                    response.status_code == 200
+                    and response.json()["content"] == "你好 [REDACTED]"
+                ), response.text
+                history = (
+                    await client.get(
+                        f"/api/v1/sessions/{session['id']}/messages", headers=owner
+                    )
+                ).json()
+                assert len(history) == 4 and all(
+                    row["status"] == "completed" for row in history
+                )
+                assert "credential-known" not in str(history)
+                assert requests[0]["model"] == "controlled-model"
+                assert requests[0]["temperature"] == 0.4
+                assert "Answer concisely in Chinese." in str(requests[0]["messages"])
+                assert "第一轮" in str(requests[-1]["messages"])
+                assert "第二轮" in str(requests[-1]["messages"])
+                assert not runtime._lock.locked()
+                if os.environ.get("AGENTCORE_BROWSER_TEST") == "1":
+                    ui_socket = socket.socket()
+                    ui_socket.bind(("127.0.0.1", 0))
+                    ui_port = ui_socket.getsockname()[1]
+                    ui_server = uvicorn.Server(
+                        uvicorn.Config(
+                            main.app, lifespan="off", log_level="error", ws="none"
+                        )
+                    )
+                    ui_task = asyncio.create_task(ui_server.serve(sockets=[ui_socket]))
+                    process = None
+                    try:
+                        async with asyncio.timeout(5):
+                            while not ui_server.started:
+                                await asyncio.sleep(0.01)
+                        email = (
+                            await client.get("/api/v1/users/me", headers=owner)
+                        ).json()["email"]
+                        root = Path(__file__).resolve().parents[2]
+                        process = await asyncio.create_subprocess_exec(
+                            "node",
+                            str(root / "frontend/tests/platform-browser.mjs"),
+                            f"http://127.0.0.1:{ui_port}",
+                            email,
+                            env={
+                                **os.environ,
+                                "AGENTCORE_BROWSER_PASSWORD": " Strong password 123! ",
+                                "AGENTCORE_BROWSER_SCREENSHOT": str(
+                                    root / ".local/phase1-browser.png"
+                                ),
+                            },
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        stdout, stderr = await asyncio.wait_for(
+                            process.communicate(), 45
+                        )
+                        assert process.returncode == 0, (stdout + stderr).decode()
+                        history = (
+                            await client.get(
+                                f"/api/v1/sessions/{session['id']}/messages",
+                                headers=owner,
+                            )
+                        ).json()
+                        assert (
+                            len(history) == 6 and history[-1]["status"] == "completed"
+                        )
+                    finally:
+                        if process is not None and process.returncode is None:
+                            process.kill()
+                            await process.wait()
+                        ui_server.should_exit = True
+                        await asyncio.wait_for(ui_task, 5)
+                        ui_socket.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(task, timeout=5)
+            sock.close()
+
+    asyncio.run(scenario())

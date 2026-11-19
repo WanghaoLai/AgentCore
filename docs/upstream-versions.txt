@@ -1,3 +1,5 @@
-===== nanobot =====
-===== learn-claude-code =====
-===== deer-flow =====
+参考源码版本依据当前仓库收录快照固定，未获得可靠的上游提交号。
+nanobot: pyproject.toml 版本 0.4.1，使用本地 editable 安装。
+完整 tracked file SHA-256 见 upstream-versions.json；运行 scripts/verify_upstreams.py 验证。
+Learn Claude Code 与 DeerFlow 为参考资料，未替换当前 Runtime。
+三者 MIT 许可证及原始版权声明保持在各参考目录中。

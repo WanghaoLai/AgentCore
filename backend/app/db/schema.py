@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from typing import ClassVar
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -33,7 +34,8 @@ def args(*constraints):
 
 
 class Base(DeclarativeBase):
-    pass
+    # MySQL has no INSERT RETURNING; fetch defaults inside awaited flush.
+    __mapper_args__: ClassVar[dict] = {"eager_defaults": True}
 
 
 class Identity:
@@ -166,6 +168,8 @@ class Agent(Identity, Timestamps, Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(64), server_default=text("'通用助手'"))
+    icon: Mapped[str] = mapped_column(String(16), server_default=text("'general'"))
     runtime: Mapped[str] = mapped_column(String(32), server_default=text("'nanobot'"))
     model_config_id: Mapped[str | None] = mapped_column(ID)
     system_prompt: Mapped[str | None] = mapped_column(
@@ -207,6 +211,7 @@ class ChatSession(Identity, Timestamps, Base):
     agent_id: Mapped[str] = mapped_column(ID)
     title: Mapped[str] = mapped_column(String(255), server_default=text("'新会话'"))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
+    starred: Mapped[bool] = mapped_column(Boolean, server_default=text("0"))
     next_message_sequence: Mapped[int] = mapped_column(
         BIGINT(unsigned=True), server_default=text("1")
     )

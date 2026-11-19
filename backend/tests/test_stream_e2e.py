@@ -2,9 +2,12 @@ import asyncio
 import socket
 from pathlib import Path
 
+import pytest
 import uvicorn
 from app.main import app
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
+
+pytestmark = pytest.mark.usefixtures("transport_chat")
 
 
 def test_fetch_client_over_real_http(sdk, bot_factory, monkeypatch):

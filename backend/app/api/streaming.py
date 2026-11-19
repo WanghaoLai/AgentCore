@@ -51,7 +51,8 @@ async def event_stream(
 class ChatStreamingResponse(StreamingResponse):
     media_type = "text/event-stream"
 
-    def __init__(self, content, status_code: int = 200):
+    def __init__(self, content, status_code: int = 200, on_close=None):
+        self.on_close = on_close
         super().__init__(
             content,
             status_code=status_code,
@@ -82,4 +83,8 @@ class ChatStreamingResponse(StreamingResponse):
         finally:
             # Also close a generator suspended at yield when a socket write fails.
             with anyio.CancelScope(shield=True):
-                await self.body_iterator.aclose()
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    if self.on_close is not None:
+                        await self.on_close()

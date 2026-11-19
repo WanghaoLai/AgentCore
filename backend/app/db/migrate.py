@@ -12,7 +12,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from app.db.engine import create_database_engine
-from app.db.schema import OPTIONS, UTC, Base, Role
+from app.db.initial_schema import OPTIONS, UTC, Base, Role
 from app.db.settings import DatabaseSettings
 
 VERSION = "0001_initial"
@@ -124,11 +124,14 @@ def _normalized_expression(value):
 
 
 def verify_schema(
-    connection: Connection, *, check_revision: bool = True
+    connection: Connection, *, check_revision: bool = True, allow_alembic: bool = False
 ) -> dict[str, int]:
     inspector = inspect(connection)
     expected_names = {table.name for table in ALL_TABLES}
-    if set(inspector.get_table_names()) != expected_names or inspector.get_view_names():
+    actual_names = set(inspector.get_table_names())
+    if allow_alembic:
+        actual_names.discard("alembic_version")
+    if actual_names != expected_names or inspector.get_view_names():
         raise SchemaError("Database tables differ from the expected schema")
     if connection.scalar(
         text(
