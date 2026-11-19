@@ -155,7 +155,9 @@ async def prepare_chat(
         raise HTTPException(409, "Model credentials need local configuration") from None
     await require_idle(db, session)
     await db.flush()
-    run = RunRequest(payload.message, session.id, config=config)
+    run = RunRequest(
+        payload.message, session.id, config=config, user_id=identity.user_id
+    )
     sequence = session.next_message_sequence
     redactor = TextRedactor(
         request.app.state.runtime.secrets | credential_values(dict(os.environ))

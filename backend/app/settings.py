@@ -18,6 +18,10 @@ class Settings(BaseSettings):
     credential_encryption_key: SecretStr = SecretStr("")
     auth_token_minutes: int = Field(default=60, ge=1, le=1440)
     data_dir: Path = ROOT / ".local"
+    observability_enabled: bool = False
+    langfuse_public_key: str = ""
+    langfuse_secret_key: SecretStr = SecretStr("")
+    langfuse_base_url: str = "http://localhost:3000"
 
     def signing_key(self) -> str:
         supplied = self.auth_secret.get_secret_value()

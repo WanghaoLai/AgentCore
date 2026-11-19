@@ -36,11 +36,13 @@ data: {"type":"run.completed","run_id":"…","session_id":"…","data":{"content
 
 ```
 
+启用 Phase 1.5 观测后，`run.started.data` 额外包含 `trace_id`，用于关联 Langfuse。普通 `/api/v1/chat` 成功响应也增加 `run_id`、`trace_id`（关闭时为 `null`）。配置与数据边界见 [可观测性文档](observability.md)。
+
 所有事件均包含 `type`、`run_id`、`session_id` 和 `data`：
 
 | 事件 | `data` 字段 | 含义 |
 | --- | --- | --- |
-| `run.started` | `{}` | 请求已接收并分配 ID，可能正在等待共享执行锁 |
+| `run.started` | `{}` 或启用观测时的 `trace_id` | 请求已接收并分配 ID，可能正在等待共享执行锁 |
 | `text.delta` | `delta` | 可显示的回答增量 |
 | `tool.started` | `tool_call_id`, `name` | 工具开始执行 |
 | `tool.completed` | `tool_call_id`, `name` | 工具执行完成 |

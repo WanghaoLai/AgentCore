@@ -26,6 +26,7 @@ class RunRequest:
     session_id: str
     run_id: str = field(default_factory=lambda: str(uuid4()))
     config: RuntimeConfig | None = None
+    user_id: str | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -39,6 +40,8 @@ class RunResult:
     usage: dict[str, Any] | None = None
 
     stop_reason: str | None = None
+    run_id: str | None = None
+    trace_id: str | None = None
 
 
 EventType = Literal[

@@ -77,10 +77,15 @@ def mysql_name():
 class Runtime:
     secrets = frozenset({"credential-known"})
 
+    def __init__(self):
+        self.requests = []
+
     async def run(self, request):
+        self.requests.append(request)
         return RunResult("公开回答", request.session_id)
 
     async def stream(self, request):
+        self.requests.append(request)
         yield RunEvent("run.started", request.run_id, request.session_id)
         yield RunEvent(
             "text.delta", request.run_id, request.session_id, {"delta": "公开回答"}
@@ -255,7 +260,7 @@ def test_auth_rbac_validation_and_current_membership(platform):
 
 def test_crud_stream_history_and_cross_user_access(platform):
     async def scenario():
-        async with platform() as (client, tokens, _factory, _tenant, _users):
+        async with platform() as (client, tokens, _factory, tenant, users):
             owner = tokens["owner"]
             model, agent, session = await create_graph(client, owner)
             session_id = session["id"]
@@ -296,6 +301,12 @@ def test_crud_stream_history_and_cross_user_access(platform):
                 and history[1]["status"] == "completed"
             )
             assert history[1]["total_tokens"] == 5
+            admitted = main.app.state.runtime.requests[-1]
+            assert admitted.user_id == users["owner"]
+            assert admitted.session_id == session_id
+            assert admitted.run_id == history[1]["run_id"]
+            assert admitted.config.agent_id == agent["id"]
+            assert admitted.config.tenant_id == tenant
             response = await client.post(
                 "/api/v1/chat/stream",
                 headers=owner,

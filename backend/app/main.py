@@ -13,6 +13,7 @@ from app.api.platform import router as platform_router
 from app.api.streaming import ChatStreamingResponse, event_stream
 from app.db.async_engine import verify_connection
 from app.db.lifecycle import database_lifespan
+from app.observability import Observability
 from app.runtime.configured import ConfiguredNanobotRuntime
 from app.services.chat import ChatRun, prepare_chat, recover_interrupted
 from app.services.credentials import CredentialVault
@@ -34,14 +35,21 @@ async def lifespan(app: FastAPI):
     app.state.signing_key = settings.signing_key()
     app.state.credential_vault = CredentialVault(settings)
     set_home_path(settings.data_dir / "nanobot")
-    async with database_lifespan(app) as database_secrets:
-        if app.state.db_sessions is not None:
-            await recover_interrupted(app.state.db_sessions)
-        app.state.runtime = ConfiguredNanobotRuntime(
-            settings.data_dir, database_secrets | {app.state.signing_key}
-        )
-        app.state.sdk_version = nanobot.__version__
-        yield
+    observation = Observability(settings, key=app.state.signing_key)
+    app.state.observability = observation
+    try:
+        async with database_lifespan(app) as database_secrets:
+            if app.state.db_sessions is not None:
+                await recover_interrupted(app.state.db_sessions)
+            app.state.runtime = ConfiguredNanobotRuntime(
+                settings.data_dir,
+                database_secrets | {app.state.signing_key},
+                observability=observation,
+            )
+            app.state.sdk_version = nanobot.__version__
+            yield
+    finally:
+        await observation.aclose()
 
 
 app = FastAPI(

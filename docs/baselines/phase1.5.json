@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-11-19T06:51:42.851979+00:00",
+  "platform_version": "0.1.0",
+  "kind": "controlled-local-fixture; not a real-model performance benchmark",
+  "versions": {
+    "nanobot-ai": "0.4.1",
+    "langfuse": "4.18.0",
+    "opentelemetry-sdk": "1.45.2",
+    "fastapi": "0.124.4",
+    "openai": "3.55.1"
+  },
+  "scenarios": [
+    {
+      "scenario": "NORMAL",
+      "run_id": "c1fcb9dc-942c-4551-ad17-3d8446f7c38f",
+      "trace_id": "8f663afef6dd78c22ae631817bcb461b",
+      "duration_ms": 619.36,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "SSE",
+      "run_id": "90bb4b0b-2365-41b5-ad2f-b15a585db590",
+      "trace_id": "64fdc11d4c25317b5e57dba5db34556a",
+      "duration_ms": 29.22,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "TOOL",
+      "run_id": "e6e620ef-9443-49d4-8d0a-2ab9862786ce",
+      "trace_id": "63b9eb6952bae449823a8a92fe8bece4",
+      "duration_ms": 31.56,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed"
+    },
+    {
+      "scenario": "TOOL-NORMAL",
+      "run_id": "da417523-933e-4bcb-a71d-452e2f295feb",
+      "trace_id": "d47e540670c0d401a06a3701ded9c5e2",
+      "duration_ms": 35.47,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed"
+    },
+    {
+      "scenario": "TOOL-ERROR",
+      "run_id": "8f1baabc-ba83-4e1a-920c-03f6fe7b7698",
+      "trace_id": "11c6b01f1b243cf7cc85965d0ea10c4a",
+      "duration_ms": 45.62,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed"
+    },
+    {
+      "scenario": "ANTHROPIC",
+      "run_id": "1b2bdb6a-fc3f-43d5-b8f6-7f8e3d888705",
+      "trace_id": "44909c09181fea351dda10c5c0ae6323",
+      "duration_ms": 333.24,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "ANTHROPIC-SSE",
+      "run_id": "31f4c453-a7e9-4e25-8ae9-712c16fcb78c",
+      "trace_id": "a2bf4e05ce3f4ddf52d6a17645db651f",
+      "duration_ms": 51.85,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "CONCURRENT-A",
+      "run_id": "5a7ed3bc-9c3e-4043-a8d1-bed487eac1bf",
+      "trace_id": "30e3b2bc1a4c8081fe9d13e3e230fa60",
+      "duration_ms": 29.94,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "CONCURRENT-B",
+      "run_id": "86cbf61d-c87b-4512-80ad-67a3cba052e4",
+      "trace_id": "f637978e0ebfe9eb1ee38b66302f8277",
+      "duration_ms": 49.03,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed"
+    },
+    {
+      "scenario": "FAIL",
+      "status": "failed"
+    },
+    {
+      "scenario": "SSE-FAIL",
+      "status": "failed"
+    },
+    {
+      "scenario": "QUEUE-CANCEL",
+      "status": "cancelled"
+    },
+    {
+      "scenario": "DISCONNECT",
+      "status": "cancelled"
+    },
+    {
+      "scenario": "EXPORT-FAIL",
+      "status": "completed"
+    },
+    {
+      "scenario": "DISABLED",
+      "status": "completed",
+      "exported_spans": 0
+    }
+  ],
+  "exported_spans": 31,
+  "provider_requests": 17,
+  "privacy_assertions": "passed",
+  "context_cleanup": "passed",
+  "langfuse_service": {
+    "authentication": "passed",
+    "otlp_export": "passed",
+    "query": "passed",
+    "trace_id": "8f663afef6dd78c22ae631817bcb461b",
+    "observations": 2,
+    "payloads_absent": true
+  },
+  "source_sha256": "07307da7793b87bc14e01fa83bd4270646099225a4ad3ed71360fb0cd036d667",
+  "nanobot_snapshot_sha256": "c3becd34f2a58157c98c57f716f34ecceff5f8d9f1e8a871d6bc60c8edc7be09"
+}
