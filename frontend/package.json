@@ -24,10 +24,11 @@
     "vue-router": "^4.5.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/markdown-it": "^14.1.0",
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
-    "@vue/test-utils": "^2.4.6",
+    "@vue/test-utils": "^2.6.0",
     "jsdom": "^27.0.0",
     "prettier": "^3.10.1",
     "typescript": "~5.9.0",
@@ -37,5 +38,9 @@
   },
   "engines": {
     "node": ">=22.13"
+  },
+  "overrides": {
+    "glob": "^14.0.2",
+    "minimatch": "^11.0.1"
   }
 }

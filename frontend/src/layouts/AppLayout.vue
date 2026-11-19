@@ -25,6 +25,7 @@ import {
 } from "lucide-vue-next";
 import { useAuthStore } from "@/stores/auth";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { authApi } from "@/api";
 const auth = useAuthStore(),
   workspace = useWorkspaceStore(),
   route = useRoute(),
@@ -111,6 +112,14 @@ async function logout() {
     }
   }
   workspace.reset();
+  if (auth.mode === "api") {
+    try {
+      await authApi.logout();
+    } catch {
+      ElMessage.error("退出未完成，请检查连接后重试。");
+      return;
+    }
+  }
   auth.logout();
   await router.replace("/login");
 }

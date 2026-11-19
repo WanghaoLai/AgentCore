@@ -1,11 +1,12 @@
 # AgentCore
 
-基于 FastAPI 与 nanobot SDK 的 Agent 运行接口。
+以 nanobot 原生 SDK 为 Runtime 的本地 AI Agent 平台，包含 FastAPI、MySQL / asyncmy / SQLAlchemy / Alembic、JWT / Argon2id / RBAC 和 Vue 3 工作台。
 
-支持 `POST /api/v1/chat/stream` 的 SSE 流式响应和 `/chat` 的 Fetch 聊天页面，包含标准事件转换、错误处理、断连清理与敏感数据过滤。
+当前 Phase 1 已接入认证、模型/Agent 配置、会话与可见消息持久化、POST SSE、取消清理及前端刷新恢复。适用范围为单 worker、本地可信开发环境。
 
-安装、运行、测试及事件协议见 [SSE 流式对话](docs/streaming.md)。
+- [安装、初始化管理员与 Phase 1 验收](docs/phase1.md)
+- [前端开发](docs/frontend.md)
+- [数据库设计](docs/database.md)
+- [SSE 协议](docs/streaming.md)
 
-MySQL 连接、8 张基础业务表、初始化命令与数据约束见 [数据库设计](docs/database.md)。
-
-完整 Vue 前端（登录、工作台、会话、Agent、模型和个人中心）的启动与接口约定见 [前端开发文档](docs/frontend.md)。
+参考源码快照记录在 [upstream-versions.json](docs/upstream-versions.json)，可用 `python scripts/verify_upstreams.py` 验证。参考项目许可证与版权声明保留在原目录。

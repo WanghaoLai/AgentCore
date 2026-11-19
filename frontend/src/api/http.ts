@@ -1,6 +1,6 @@
 import axios from "axios";
 export const dataMode =
-  import.meta.env.VITE_DATA_MODE === "api" ? "api" : "demo";
+  import.meta.env.VITE_DATA_MODE === "demo" ? "demo" : "api";
 export const apiBase = (import.meta.env.VITE_API_BASE_URL || "/api/v1").replace(
   /\/$/,
   "",

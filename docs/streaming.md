@@ -1,48 +1,26 @@
 # SSE 流式对话
 
-完整 Vue 系统位于 `/app/`，参见 [前端开发文档](frontend.md)。本页 `/chat` 保留为基础 SSE 验证页面。
+当前安装和认证步骤见 [Phase 1 文档](phase1.md)。
+
+完整 Vue 系统位于 `/app/`，参见 [前端开发文档](frontend.md)。旧入口 `/chat` 跳转到工作台。
 
 ## 启动和验证
 
-项目根目录执行（Python 3.11+，Node.js 22+）：
+安装、管理员初始化、配置模型与 Agent 的步骤参见 [Phase 1 文档](phase1.md)。`/chat` 已跳转到 `/app/workbench`，聊天接口要求有效身份与会话归属。
 
-```sh
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ./references/nanobot
-python -m pip install -r backend/requirements-dev.txt
-python -m uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000
-```
-
-使用 nanobot 已配置的模型和凭据，打开 <http://127.0.0.1:8000/chat>。前端由同一个 FastAPI 服务提供，无需安装前端依赖或另开开发服务。原有 `/api/v1/chat`、`/health` 和 `/` 接口保留。
-
-必须安装上述源码 checkout；同名 PyPI 版本不保证包含本次使用的 SDK API。实现依据：
-
-- `references/nanobot/nanobot/sdk/types.py`：`StreamEvent` / `RunResult` 字段及事件类型。
-- `references/nanobot/nanobot/nanobot.py`：`run_streamed()` / `stream()` 的事件和任务生命周期。
-- `references/nanobot/nanobot/sdk/streaming.py`：`RunStream.stream_events()`、`wait()`、`aclose()`。
-
-测试和检查：
-
-```sh
-python -m pytest -q
-npm test --prefix frontend
-python -m ruff check backend/app backend/tests
-python -m ruff format --check backend/app backend/tests
-```
-
-后端测试直接加载该 checkout 的 SDK 事件类型、队列和 `RunStream`。模型/工具生产者、provider/hook 的导入依赖被替换，不访问模型、不读取真实凭据。真实 HTTP 集成测试启动临时回环 Uvicorn 服务，通过 Node Fetch 客户端验证成功、失败、取消和下一次请求；测试环境需允许本地端口监听。真实模型、provider 和工具的联调需要已安装并配置的 nanobot 环境。
+实现依据仓库真实 SDK：`nanobot.py` 的 `run/run_streamed`，`sdk/types.py` 的事件，以及 `sdk/streaming.py` 的 `stream_events/wait/aclose`。
 
 ## 请求与事件协议
 
-```sh
-curl -N http://127.0.0.1:8000/api/v1/chat/stream \
-  -H 'Content-Type: application/json' \
-  -H 'Accept: text/event-stream' \
-  -d '{"message":"介绍一下 Agent Harness"}'
+请求使用 POST，携带 `Authorization: Bearer <access_token>` 和 JSON：
+
+```json
+{"message":"介绍 Agent Harness", "session_id":"已有会话 UUID"}
 ```
 
-请求字段：`message`（1–20000 字符），可选 `session_id`（UUID）。不传时由服务端生成；后续请求传回同一个 `session_id` 延续会话。每次请求分配独立的 `run_id`。
+`message` 为 1–20000 字符。已有会话传 `session_id`；新会话传 `agent_id`，由后端校验配置并创建会话。后续沿用同一会话 ID，由 nanobot 原生存储延续模型上下文。前端使用 Fetch 读取 SSE，不使用只支持 GET 的原生 EventSource。
+
+未登录、越权、禁用配置、忙碌会话和参数错误在响应开始前返回 HTTP 错误；运行开始后的错误使用固定 `run.failed` 事件。
 
 响应 `Content-Type: text/event-stream; charset=utf-8`，每帧由 `event` 和单行 JSON `data` 构成，以空行结束。JSON 内换行被转义，无法注入额外 SSE 帧。
 

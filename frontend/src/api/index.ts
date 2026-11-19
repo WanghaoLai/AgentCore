@@ -109,6 +109,15 @@ const mapSession = (s: SessionDTO): ChatSession => ({
   messages: [],
 });
 export const authApi = {
+  async session() {
+    const { data } = await http.get<{ access_token: string; user: UserDTO }>(
+      "/auth/session",
+    );
+    return { token: data.access_token, user: mapUser(data.user) };
+  },
+  async logout() {
+    await http.post("/auth/logout");
+  },
   async login(input: LoginInput) {
     const { data } = await http.post<{ access_token: string; user: UserDTO }>(
       "/auth/login",

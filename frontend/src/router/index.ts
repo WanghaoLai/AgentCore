@@ -60,8 +60,9 @@ export const router = createRouter({
     },
   ],
 });
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore();
+  await auth.restore();
   if (to.name !== "login" && !auth.authenticated)
     return { name: "login", query: { redirect: to.fullPath } };
   if (to.name === "login" && auth.authenticated) return { name: "workbench" };

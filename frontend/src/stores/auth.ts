@@ -8,6 +8,7 @@ export const useAuthStore = defineStore("auth", () => {
   const user = ref<AppUser | null>(null);
   const token = ref(""); // Access tokens stay in memory; passwords are never persisted.
   const mode = ref<DataMode>(dataMode);
+  let restored = false;
   try {
     if (sessionStorage.getItem(DEMO_KEY) === "active") {
       mode.value = "demo";
@@ -28,6 +29,23 @@ export const useAuthStore = defineStore("auth", () => {
     mode.value = "api";
     token.value = result.token;
     user.value = result.user;
+    try {
+      sessionStorage.removeItem(DEMO_KEY);
+    } catch {
+      /* Optional. */
+    }
+  }
+  async function restore() {
+    if (restored || authenticated.value || dataMode === "demo") return;
+    restored = true;
+    try {
+      const result = await authApi.session();
+      token.value = result.token;
+      user.value = result.user;
+      mode.value = "api";
+    } catch {
+      /* Expired or absent cookie returns to login. */
+    }
   }
   function demoUser(email = "developer@agentcore.local"): AppUser {
     return {
@@ -70,6 +88,7 @@ export const useAuthStore = defineStore("auth", () => {
     authenticated,
     canManage,
     login,
+    restore,
     enterDemo,
     logout,
     updateName,

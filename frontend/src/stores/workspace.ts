@@ -111,6 +111,12 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         sessions.value = sessionList;
       }
       activeId.value = sessions.value.find((s) => !s.archived)?.id || "";
+      if (auth.mode === "api" && activeId.value) {
+        const messages = await sessionApi.messages(activeId.value);
+        if (current !== generation) return;
+        const active = activeSession.value;
+        if (active) active.messages = messages;
+      }
       initialized.value = true;
     } catch (error) {
       if (current === generation)
