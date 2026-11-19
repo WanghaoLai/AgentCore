@@ -5,6 +5,8 @@ from pathlib import Path
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.harness import HarnessConfig
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -22,6 +24,7 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_base_url: str = "http://localhost:3000"
+    harness: HarnessConfig = Field(default_factory=HarnessConfig)
 
     def signing_key(self) -> str:
         supplied = self.auth_secret.get_secret_value()

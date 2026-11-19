@@ -12,6 +12,7 @@ def test_actual_sdk_startup_uses_project_home_without_global_config(
 
         previous = get_selected_home_path()
         monkeypatch.setenv("DB_ENABLED", "false")
+        monkeypatch.setenv("HARNESS", '{"enabled":true}')
         monkeypatch.setattr(
             main,
             "Settings",
@@ -23,6 +24,7 @@ def test_actual_sdk_startup_uses_project_home_without_global_config(
             async with main.lifespan(main.app):
                 assert main.app.state.sdk_version == "0.4.1"
                 assert main.app.state.db_sessions is None
+                assert main.app.state.runtime.harness.enabled
                 assert not list(tmp_path.rglob("config.json"))
                 assert (tmp_path / "jwt.key").stat().st_mode & 0o777 == 0o600
         finally:

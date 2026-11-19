@@ -45,6 +45,7 @@ async def lifespan(app: FastAPI):
                 settings.data_dir,
                 database_secrets | {app.state.signing_key},
                 observability=observation,
+                harness=settings.harness,
             )
             app.state.sdk_version = nanobot.__version__
             yield

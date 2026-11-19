@@ -1,0 +1,197 @@
+"""Execution bookkeeping, independent of SDK objects, transport and telemetry."""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from enum import StrEnum
+from threading import Lock
+from time import monotonic
+
+from app.harness.context import RunContext
+
+
+class RunState(StrEnum):
+    CREATED = "created"
+    QUEUED = "queued"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class StopReason(StrEnum):
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+    SOURCE_CLOSED = "source_closed"
+    SETUP_FAILED = "setup_failed"
+    EXECUTION_FAILED = "execution_failed"
+    STREAM_INCOMPLETE = "stream_incomplete"
+    CLEANUP_FAILED = "cleanup_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class RunOutcome:
+    state: RunState
+    reason: StopReason
+    native_stop_reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RunSnapshot:
+    context: RunContext
+    state: RunState
+    created_at: float
+    queued_at: float | None
+    started_at: float | None
+    stopping_at: float | None
+    finished_at: float | None
+    outcome: RunOutcome | None
+    cleanup_failed: bool
+
+
+# The binding is per Task; the root controller is explicitly shared by child
+# scopes. No token may remain active across an async generator's yield.
+_CURRENT: ContextVar[tuple["RunController", RunContext] | None] = ContextVar(
+    "agentcore_run", default=None
+)
+
+
+def current_run_context() -> RunContext | None:
+    binding = _CURRENT.get()
+    return binding[1] if binding is not None else None
+
+
+def current_run_controller() -> "RunController | None":
+    binding = _CURRENT.get()
+    return binding[0] if binding is not None else None
+
+
+class RunController:
+    """One root run's state, with immutable snapshots and first-stop-wins semantics.
+
+    State methods contain no awaits and hold a short lock, including for SDK
+    callbacks that arrive through a copied context in a worker thread. Recording
+    a stop is bookkeeping here, not a cancellation or enforcement mechanism.
+    """
+
+    def __init__(self, context: RunContext, *, clock: Callable[[], float] = monotonic):
+        self._context = context
+        self._clock = clock
+        self._lock = Lock()
+        self._state = RunState.CREATED
+        self._created_at = clock()
+        self._queued_at: float | None = None
+        self._started_at: float | None = None
+        self._stopping_at: float | None = None
+        self._finished_at: float | None = None
+        self._stop_reason: StopReason | None = None
+        self._native_stop_reason: str | None = None
+        self._result_completed = False
+        self._outcome: RunOutcome | None = None
+        self._cleanup_failed = False
+
+    @property
+    def context(self) -> RunContext:
+        return self._context
+
+    def queue(self) -> None:
+        with self._lock:
+            if self._state == RunState.QUEUED:
+                return
+            if self._state != RunState.CREATED:
+                raise RuntimeError("Run cannot enter the queue from its current state")
+            self._state = RunState.QUEUED
+            self._queued_at = self._clock()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._state != RunState.QUEUED:
+                raise RuntimeError("Only a queued run can start")
+            self._state = RunState.RUNNING
+            self._started_at = self._clock()
+
+    def record_result(self, native_stop_reason: str | None) -> None:
+        with self._lock:
+            if self._state != RunState.RUNNING:
+                raise RuntimeError("Only a running execution can report a result")
+            self._result_completed = True
+            self._native_stop_reason = native_stop_reason
+
+    def record_stop(self, reason: StopReason) -> None:
+        if not isinstance(reason, StopReason) or reason == StopReason.COMPLETED:
+            raise ValueError("A stop requires a non-success reason")
+        with self._lock:
+            if self._outcome is not None:
+                return
+            if reason == StopReason.CLEANUP_FAILED:
+                self._cleanup_failed = True
+            if self._stop_reason is not None:
+                return
+            self._stop_reason = reason
+            self._begin_stopping()
+
+    def _begin_stopping(self) -> None:
+        if self._state != RunState.STOPPING:
+            self._state = RunState.STOPPING
+            self._stopping_at = self._clock()
+
+    def begin_cleanup(self) -> None:
+        with self._lock:
+            if self._outcome is None:
+                self._begin_stopping()
+
+    def finish(self) -> RunOutcome:
+        """The resource owner calls this after cleanup, never an observation Hook."""
+        with self._lock:
+            if self._outcome is not None:
+                return self._outcome
+            self._begin_stopping()
+            reason = self._stop_reason or (
+                StopReason.COMPLETED
+                if self._result_completed
+                else StopReason.SOURCE_CLOSED
+            )
+            if reason == StopReason.COMPLETED:
+                state = RunState.COMPLETED
+            elif reason in {StopReason.CANCELLED, StopReason.SOURCE_CLOSED}:
+                state = RunState.CANCELLED
+            else:
+                state = RunState.FAILED
+            self._state = state
+            self._finished_at = self._clock()
+            self._outcome = RunOutcome(state, reason, self._native_stop_reason)
+            return self._outcome
+
+    def snapshot(self) -> RunSnapshot:
+        with self._lock:
+            return RunSnapshot(
+                self.context,
+                self._state,
+                self._created_at,
+                self._queued_at,
+                self._started_at,
+                self._stopping_at,
+                self._finished_at,
+                self._outcome,
+                self._cleanup_failed,
+            )
+
+    @contextmanager
+    def activate(self, context: RunContext | None = None) -> Iterator[RunContext]:
+        scope = context or self.context
+        if (
+            scope.run_id != self.context.run_id
+            or scope.session_id != self.context.session_id
+            or scope.tenant_id != self.context.tenant_id
+            or scope.user_id != self.context.user_id
+            or scope.agent_id != self.context.agent_id
+            or scope.policy != self.context.policy
+        ):
+            raise ValueError("Scope does not belong to this run")
+        token = _CURRENT.set((self, scope))
+        try:
+            yield scope
+        finally:
+            _CURRENT.reset(token)

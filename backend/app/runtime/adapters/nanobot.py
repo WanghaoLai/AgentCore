@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import anyio
 
+from app.harness import RunController, RunState, StopReason
 from app.runtime.privacy import (
     TextRedactor,
     credential_values,
@@ -25,12 +26,38 @@ class NanobotRuntimeAdapter:
         *,
         secrets: set[str] | frozenset[str] = frozenset(),
         trace=None,
+        controller: RunController | None = None,
     ):
         self.bot = bot
         self._secrets = frozenset(secrets)
         # Streaming and non-streaming requests share the same single-run limit.
         self._lock = asyncio.Lock()
         self.trace = trace
+        self.controller = controller
+
+    def _activation(self):
+        return self.controller.activate() if self.controller else nullcontext()
+
+    def _validate_context(self, request):
+        if self.controller is None:
+            return
+        context = self.controller.context
+        if (
+            context.run_id != request.run_id
+            or context.session_id != request.session_id
+            or context.user_id != request.user_id
+            or context.tenant_id
+            != (request.config.tenant_id if request.config else None)
+            or context.agent_id != (request.config.agent_id if request.config else None)
+            or self.controller.snapshot().state != RunState.RUNNING
+        ):
+            raise RuntimeError(
+                "Adapter execution context does not match the active run"
+            )
+
+    def _record_stop(self, reason):
+        if self.controller:
+            self.controller.record_stop(reason)
 
     def _observation_kwargs(self):
         if self.trace is None or self.trace.span is None:
@@ -40,23 +67,37 @@ class NanobotRuntimeAdapter:
         return {"hooks": [ToolObservationHook(self.trace)]}
 
     async def run(self, request: RunRequest) -> RunResult:
-        async with self._lock:
-            with self.trace.activate() if self.trace else nullcontext():
-                result = await self.bot.run(
-                    request.message,
-                    session_key=f"agentcore:{request.session_id}",
-                    **self._observation_kwargs(),
+        try:
+            async with self._lock:
+                self._validate_context(request)
+                with (
+                    self._activation(),
+                    self.trace.activate() if self.trace else nullcontext(),
+                ):
+                    result = await self.bot.run(
+                        request.message,
+                        session_key=f"agentcore:{request.session_id}",
+                        **self._observation_kwargs(),
+                    )
+                if result.error:
+                    raise RuntimeError("Agent execution failed")
+                redactor = TextRedactor(self._secrets)
+                public = RunResult(
+                    content=redactor.redact(result.content),
+                    session_id=request.session_id,
+                    tools_used=[redactor.tool_name(name) for name in result.tools_used],
+                    usage=public_usage(result.usage),
+                    stop_reason=public_stop_reason(result.stop_reason),
                 )
-            if result.error:
-                raise RuntimeError("Agent execution failed")
-            redactor = TextRedactor(self._secrets)
-            return RunResult(
-                content=redactor.redact(result.content),
-                session_id=request.session_id,
-                tools_used=[redactor.tool_name(name) for name in result.tools_used],
-                usage=public_usage(result.usage),
-                stop_reason=public_stop_reason(result.stop_reason),
-            )
+                if self.controller:
+                    self.controller.record_result(public.stop_reason)
+                return public
+        except (asyncio.CancelledError, GeneratorExit):
+            self._record_stop(StopReason.CANCELLED)
+            raise
+        except BaseException:
+            self._record_stop(StopReason.EXECUTION_FAILED)
+            raise
 
     async def stream(self, request: RunRequest) -> AsyncIterator[RunEvent]:
         def event(kind, data=None):
@@ -65,11 +106,16 @@ class NanobotRuntimeAdapter:
         redactor = TextRedactor(self._secrets)
         tool_ids: dict[str, str] = {}
         terminal = RunEvent.failed(request)
+        failure_reason = StopReason.STREAM_INCOMPLETE
         # Assign the session immediately, including while queued.
         yield event("run.started")
         try:
             async with self._lock:
-                with self.trace.activate() if self.trace else nullcontext():
+                self._validate_context(request)
+                with (
+                    self._activation(),
+                    self.trace.activate() if self.trace else nullcontext(),
+                ):
                     handle = await self.bot.run_streamed(
                         request.message,
                         session_key=f"agentcore:{request.session_id}",
@@ -125,20 +171,48 @@ class NanobotRuntimeAdapter:
                                         ),
                                     },
                                 )
+                            else:
+                                failure_reason = StopReason.EXECUTION_FAILED
+                                self._record_stop(failure_reason)
                             finished = True
                         elif raw.type == "run.failed":
+                            failure_reason = StopReason.EXECUTION_FAILED
+                            self._record_stop(failure_reason)
                             finished = True
                         # Drop reasoning.*, text.completed and unknown events.
                     # Drain the SDK sentinel and let successful task cleanup finish normally.
-                    await handle.wait()
+                    with self._activation():
+                        await handle.wait()
+                    if terminal.type == "run.failed":
+                        self._record_stop(failure_reason)
+                except (asyncio.CancelledError, GeneratorExit):
+                    self._record_stop(StopReason.CANCELLED)
+                    raise
+                except BaseException:
+                    self._record_stop(StopReason.EXECUTION_FAILED)
+                    raise
                 finally:
                     # Always await the handle, even if its task has already failed.
-                    with anyio.CancelScope(shield=True):
-                        try:
-                            await source.aclose()
-                        finally:
-                            await handle.aclose()
+                    with self._activation():
+                        with anyio.CancelScope(shield=True):
+                            try:
+                                try:
+                                    await source.aclose()
+                                finally:
+                                    await handle.aclose()
+                            except BaseException:
+                                self._record_stop(StopReason.CLEANUP_FAILED)
+                                raise
+                if self.controller:
+                    if terminal.type == "run.completed":
+                        self.controller.record_result(terminal.data.get("stop_reason"))
+                    else:
+                        self.controller.record_stop(failure_reason)
+        except (asyncio.CancelledError, GeneratorExit):
+            self._record_stop(StopReason.CANCELLED)
+            raise
         except Exception:  # noqa: BLE001 - Only the fixed public failure is safe to expose.
+            self._record_stop(StopReason.EXECUTION_FAILED)
             terminal = RunEvent.failed(request)
         # Emit the terminal event after releasing the SDK stream and lock.
         yield terminal

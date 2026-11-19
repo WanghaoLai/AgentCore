@@ -2,11 +2,12 @@
 
 import asyncio
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from pathlib import Path
 
 import anyio
 
+from app.harness import HarnessConfig, RunContext, RunController, StopReason
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
 from app.runtime.privacy import credential_values
 from app.runtime.types import RunEvent, RuntimeConfig
@@ -70,7 +71,7 @@ def sdk_config(config: RuntimeConfig, *, workspace=None, source=None):
     return result
 
 
-def build_bot(config, workspace, source, *, trace=None):
+def build_bot(config, workspace, source, *, trace=None, resource_stack=None):
     from nanobot import Nanobot
     from nanobot.agent.hooks import create_file_edit_activity_hook
     from nanobot.agent.loop import AgentLoop
@@ -80,6 +81,13 @@ def build_bot(config, workspace, source, *, trace=None):
 
     settings = sdk_config(config, workspace=workspace, source=source)
     provider = make_provider(settings)
+    owner = provider
+    if resource_stack is not None:
+
+        async def close_partial_assembly():
+            await owner.aclose()
+
+        resource_stack.push_async_callback(close_partial_assembly)
     # OpenAI-compatible providers already use native Langfuse instrumentation.
     # The current Anthropic provider doesn't; use its payload-free native observer.
     if trace is not None and trace.span is not None and config.provider == "anthropic":
@@ -92,13 +100,16 @@ def build_bot(config, workspace, source, *, trace=None):
         builtin_assembly=install_goal,
         provider=provider,
     )
+    owner = loop
     return Nanobot(loop, config=settings)
 
 
 class ConfiguredNanobotRuntime:
     """One worker, one admitted native run. No unbounded bot cache or global config inheritance."""
 
-    def __init__(self, data_dir: Path, secrets=frozenset(), *, observability=None):
+    def __init__(
+        self, data_dir: Path, secrets=frozenset(), *, observability=None, harness=None
+    ):
         from loguru import logger
 
         # Upstream logs full prompts/replies. Keep those out of platform console logs.
@@ -107,43 +118,122 @@ class ConfiguredNanobotRuntime:
         self.secrets = frozenset(secrets)
         self._lock = asyncio.Lock()
         self.observability = observability
+        self.harness = HarnessConfig.model_validate({} if harness is None else harness)
+
+    def _new_controller(self, request):
+        if not self.harness.enabled:
+            return None
+        return RunController(RunContext.from_request(request, self.harness))
 
     @asynccontextmanager
-    async def adapter(self, run, trace=None):
-        if run.config is None:
-            raise ValueError("Agent configuration is required")
-        config = run.config
-        async with self._lock:
-            # These identifiers are server-selected database UUIDs, not file paths from clients.
-            instance = self.data_dir / "runtimes" / config.tenant_id / config.agent_id
-            workspace = instance / "workspace"
-            workspace.mkdir(parents=True, exist_ok=True)
-            path = instance / "config.json"
-            # Retire old generated files; only public model parameters can be present there.
-            # SDK storage still uses the same bound path and workspace namespace.
-            path.unlink(missing_ok=True)
-            (workspace / "SOUL.md").write_text(config.system_prompt, encoding="utf-8")
-            bot = build_bot(
-                config, workspace, path, **({"trace": trace} if trace else {})
-            )
-            try:
-                key = resolved_key(config)
-                yield NanobotRuntimeAdapter(
-                    bot,
-                    secrets=self.secrets
-                    | credential_values(dict(os.environ))
-                    | ({key} if key else set()),
-                    trace=trace,
+    async def adapter(self, run, trace=None, *, controller=None):
+        controller = controller or self._new_controller(run)
+        ready = False
+        try:
+            if controller:
+                controller.queue()
+            if run.config is None:
+                raise ValueError("Agent configuration is required")
+            config = run.config
+            async with self._lock:
+                if controller:
+                    controller.start()
+                # A binding encloses only construction, never the yield below.
+                with controller.activate() if controller else nullcontext():
+                    # Identifiers are server-selected database UUIDs.
+                    instance = (
+                        self.data_dir / "runtimes" / config.tenant_id / config.agent_id
+                    )
+                    workspace = instance / "workspace"
+                    workspace.mkdir(parents=True, exist_ok=True)
+                    path = instance / "config.json"
+                    path.unlink(missing_ok=True)
+                    (workspace / "SOUL.md").write_text(
+                        config.system_prompt, encoding="utf-8"
+                    )
+                    assembly = AsyncExitStack()
+                    try:
+                        bot = build_bot(
+                            config,
+                            workspace,
+                            path,
+                            resource_stack=assembly,
+                            **({"trace": trace} if trace else {}),
+                        )
+                        # Nanobot now owns the complete loop/provider assembly.
+                        assembly.pop_all()
+                    except (asyncio.CancelledError, GeneratorExit):
+                        if controller:
+                            controller.record_stop(StopReason.CANCELLED)
+                        raise
+                    except BaseException:
+                        if controller:
+                            controller.record_stop(StopReason.SETUP_FAILED)
+                        raise
+                    finally:
+                        with anyio.CancelScope(shield=True):
+                            try:
+                                await assembly.aclose()
+                            except BaseException:
+                                if controller:
+                                    controller.record_stop(StopReason.CLEANUP_FAILED)
+                                raise
+                try:
+                    key = resolved_key(config)
+                    adapter = NanobotRuntimeAdapter(
+                        bot,
+                        secrets=self.secrets
+                        | credential_values(dict(os.environ))
+                        | ({key} if key else set()),
+                        trace=trace,
+                        controller=controller,
+                    )
+                    ready = True
+                    yield adapter
+                except (asyncio.CancelledError, GeneratorExit):
+                    if controller:
+                        controller.record_stop(StopReason.CANCELLED)
+                    raise
+                except BaseException:
+                    if controller:
+                        controller.record_stop(
+                            StopReason.EXECUTION_FAILED
+                            if ready
+                            else StopReason.SETUP_FAILED
+                        )
+                    raise
+                finally:
+                    if controller:
+                        controller.begin_cleanup()
+                    # Cleanup rebinds in its own Task and releases before return.
+                    with controller.activate() if controller else nullcontext():
+                        with anyio.CancelScope(shield=True):
+                            try:
+                                await bot.aclose()
+                            except BaseException:
+                                if controller:
+                                    controller.record_stop(StopReason.CLEANUP_FAILED)
+                                raise
+        except (asyncio.CancelledError, GeneratorExit):
+            if controller:
+                controller.record_stop(StopReason.CANCELLED)
+            raise
+        except BaseException:
+            if controller:
+                controller.record_stop(
+                    StopReason.EXECUTION_FAILED if ready else StopReason.SETUP_FAILED
                 )
-            finally:
-                with anyio.CancelScope(shield=True):
-                    await bot.aclose()
+            raise
+        finally:
+            if controller:
+                controller.finish()
 
     async def run(self, request):
+        controller = self._new_controller(request)
         trace = self.observability.start(request) if self.observability else None
         status, usage = "cancelled", None
         try:
-            async with self.adapter(request, trace) as adapter:
+            async with self.adapter(request, trace, controller=controller) as adapter:
                 result = await adapter.run(request)
             status, usage = "completed", result.usage
             result.run_id = request.run_id
@@ -154,20 +244,26 @@ class ConfiguredNanobotRuntime:
             raise
         finally:
             if trace:
-                trace.finish(status, usage)
+                trace.finish(
+                    controller.finish().state.value if controller else status, usage
+                )
 
     async def stream(self, request):
+        controller = self._new_controller(request)
         trace = self.observability.start(request) if self.observability else None
         status, usage = "cancelled", None
+        interrupted = False
         terminal = RunEvent.failed(request)
         try:
+            if controller:
+                controller.queue()
             yield RunEvent(
                 "run.started",
                 request.run_id,
                 request.session_id,
                 {"trace_id": trace.trace_id} if trace and trace.trace_id else {},
             )
-            async with self.adapter(request, trace) as adapter:
+            async with self.adapter(request, trace, controller=controller) as adapter:
                 source = adapter.stream(request)
                 try:
                     async for event in source:
@@ -181,13 +277,24 @@ class ConfiguredNanobotRuntime:
                             usage = event.data.get("usage")
                         elif event.type != "run.started":
                             yield event
+                except (asyncio.CancelledError, GeneratorExit):
+                    interrupted = True
+                    if controller:
+                        controller.record_stop(StopReason.CANCELLED)
+                    raise
                 finally:
                     with anyio.CancelScope(shield=True):
                         await source.aclose()
-        except Exception:  # noqa: BLE001 - SDK setup exceptions must not leak credentials.
+        except Exception:  # Setup failures use the fixed public error contract.
+            if interrupted:
+                # A cleanup error must not make a closing async generator yield.
+                raise
             status = "failed"
             terminal = RunEvent.failed(request)
         finally:
+            # Closing at the first public yield never enters adapter().
+            if controller:
+                status = controller.finish().state.value
             if trace:
                 trace.finish(status, usage)
         yield terminal

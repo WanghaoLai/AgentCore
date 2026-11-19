@@ -6,6 +6,8 @@
 
 AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。首轮 Task 2.1 材料提交为 `0078727`，本轮继续复核同一运行代码并补充证据；两个批次均未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
 
+后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随该任务更新到当前源码，参考项目 N/L/D 的快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。
+
 | 快照 | tracked files | SHA-256 | License |
 | --- | --- | --- | --- |
 | nanobot | 2468 | `c3becd34f2a58157c98c57f716f34ecceff5f8d9f1e8a871d6bc60c8edc7be09` | MIT |
@@ -24,10 +26,10 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | --- | --- | --- | --- |
 | A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L110) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
 | A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L28) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
-| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L31) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
-| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L73) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L112) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
-| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L61) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
+| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L32) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
+| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L74) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L129) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L102) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
 | A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L6) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
@@ -291,4 +293,4 @@ F03 已有 synthetic native 复现，仍未进行业务数据渗透；F07 的动
 
 三份 [nanobot 许可证](../references/nanobot/LICENSE)、[Learn Claude Code 许可证](../references/learn-claude-code/LICENSE)、[DeerFlow 许可证](../references/deer-flow/LICENSE) 均保留原文与版权。本次没有复制原实现进入平台功能代码，也没有更改参考快照。
 
-后续优先 public SDK/adapter。U0/U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 文档与测试独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.1 人工审查通过前，不启动 Task 2.2。
+后续优先 public SDK/adapter。U0/U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 每个任务独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.2 已由用户指示开始，但没有实施上述原生补丁。

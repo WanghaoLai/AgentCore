@@ -51,7 +51,11 @@ def test_audit_covers_all_sources_and_tasks():
         assert risks == [f"F{number:02}" for number in range(1, 18)]
 
 
-@pytest.mark.parametrize("document", [AUDIT, DESIGN], ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "document",
+    [AUDIT, DESIGN, ROOT / "docs/phase2-task2.2.md"],
+    ids=lambda p: p.name,
+)
 def test_review_documents_have_resolvable_local_links(document):
     for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", document.read_text()):
         parts = urlsplit(target)

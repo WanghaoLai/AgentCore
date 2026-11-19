@@ -1,6 +1,6 @@
 # Phase 2 Agent Harness 技术设计与实施计划
 
-> Task 2.1 审查交付，2026-11-19。状态：**待人工审查**。本文中的新类、配置、事件和接口均为设计提案，尚未实现；不代表 Task 2.2 已启动。
+> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)。本文其余执行治理、预算、新事件和原生扩展接口仍为未实现的提案。
 
 ## 1. 审查范围与结论
 
@@ -20,7 +20,7 @@
 
 ### 1.1 本次实际修改范围
 
-首轮新增、此次继续补充同一组三个文件：
+以下记录 Task 2.1 两次提交（`0078727`、`b7bd695`）的历史交付范围，Task 2.2 的实际变更另见实施记录：
 
 | 文件 | 作用 |
 | --- | --- |
@@ -28,7 +28,7 @@
 | `docs/phase2-source-audit.md` | 固定版本、源码符号定位、调用链、风险和扩展边界 |
 | `backend/tests/test_phase2_source_audit.py` | 审查材料链接/源码锚点校验，以及当前 SDK 行为的隔离进程验证 |
 
-不修改功能代码、不修改依赖、不修改三个参考快照、不进行数据库迁移、不实现任何 Task 2.2 功能。不包含工作区已有的 `.gitignore`、`AGENT.md`、`AGENTS.md`、实验目录和 `docs/test.txt` 改动。测试产生的临时库、临时目录和构建产物不作为功能交付。
+Task 2.1 未修改功能代码、依赖或三个参考快照，未进行数据库迁移，未提前实现 Task 2.2。未包含工作区已有的 `.gitignore`、`AGENT.md`、`AGENTS.md`、实验目录和 `docs/test.txt` 改动。测试产生的临时库、临时目录和构建产物不作为功能交付。
 
 ### 1.2 版本与可重现性
 
@@ -73,7 +73,7 @@ flowchart TD
 
 `Nanobot.run()` 在当前任务执行；`run_streamed()` 创建后台任务并返回 `RunStream`。平台 SSE 为每次 `anext()` 再创建任务。因此异步生成器前后可能不在同一个 Task 中执行，不能把 ContextVar token 或 OpenTelemetry 上下文管理器跨 `yield` 保存。
 
-现有清理顺序是流生成器关闭、handle 关闭/等待、bot 关闭，再完成 Trace；取消清理由 AnyIO shield 保护。但 shield 不代表有界：`RunStream.aclose` 等待 SDK Task，`AgentLoop._aclose_unlocked` 等待追踪后台工作均没有内部总期限；`cmd_dream` 直接 create_task 还可能逃出追踪集合。Harness 必须沿所有权顺序扩展，为执行和清理分别设置期限，并在允许后台能力前解决遗漏追踪。`build_bot()` 在 `try/finally` 之前执行，新增中间装配资源时需要显式的异常回滚所有权，避免半初始化泄漏。
+现有清理顺序是流生成器关闭、handle 关闭/等待、bot 关闭，再完成 Trace；取消清理由 AnyIO shield 保护。但 shield 不代表有界：`RunStream.aclose` 等待 SDK Task，`AgentLoop._aclose_unlocked` 等待追踪后台工作均没有内部总期限；`cmd_dream` 直接 create_task 还可能逃出追踪集合。Harness 必须沿所有权顺序扩展，为执行和清理分别设置期限，并在允许后台能力前解决遗漏追踪。Task 2.1 基线的 `build_bot()` 位于回收块之前；Task 2.2 已为成功构造的 Provider/Loop 增加临时所有权及异常关闭，执行/清理总期限仍待 Task 2.5。
 
 原生生命周期包括：`before_run`、`after_run`、`on_error`、`on_finally`、`before_model_request`、`before_iteration`、流与推理回调、工具批次/单次回调、`after_iteration`、`finalize_content`。Run 级 context 是快照；不能假定改写它会改变真实执行状态。`before_model_request()` 没有请求参数，观察的是准备后的逻辑请求，不包含 Provider 内部每次物理尝试。
 
@@ -369,6 +369,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.2：基础架构、运行上下文和状态
 
+- 实现状态：已接入可选上下文/状态记录，默认关闭；实际接口、测试和阶段边界见 [实施记录](phase2-task2.2.md)。没有提前实现后续治理模块。
 - 现状/问题：只有 RunRequest/Result/Event，取消靠传输及 SDK 句柄；SSE 存在多 Task 边界。
 - 目标/范围：建立不可变配置、每次运行 controller、明确状态机与根/子 scope 关联；暂不开放新能力。
 - 文件：新增 `harness/context.py`、`controller.py`、`__init__.py` 和 `backend/tests/test_harness_context.py`；修改 `runtime/{types,configured}.py`、`runtime/adapters/nanobot.py`；更新本设计中的实现状态。
@@ -486,7 +487,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 真实模型实验在已配置的受控模型上独立执行，固定模型标识/版本（可获取时）、温度、输入和工具返回；记录采样变异及外部依赖。Task 2.1 未调用外部模型、未触发远端 Langfuse 发布，不能把本次审查当作完整业务效果验收。
 
-## 16. 本次验证结果与未解决事项
+## 16. Task 2.1 验证结果与未解决事项（历史记录）
 
 本节记录 Task 2.1 的实测结果。测试代码仅验证审查依据与现有行为，不实现未来 Harness，也不将已知缺口当作已经修复。
 
@@ -541,5 +542,5 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 | 普通/命令/临时/后台调用链、原生扩展点与潜在旁路 | 已记录，风险 F01–F17 与计划对应 |
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
-| Task 2.1 人工技术审查 | 等待用户审查；不自动视为批准 |
-| Task 2.2 及后续实现 | 未开始 |
+| Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
+| Task 2.2 及后续实现 | Task 2.2 基础设施已接入；Task 2.3–2.12 未开始 |
