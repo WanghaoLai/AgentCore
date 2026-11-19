@@ -155,3 +155,5 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 PLAYWRIGHT_BROWSERS_PATH="$PWD/.
 0004 对无新原因数据的 downgrade 已测试；如果数据库已有 Harness 原因记录，降级会在修改前拒绝，避免丢失原因。此时不能只 revert 代码后直接启动旧版，需选择已审查的兼容回滚或备份恢复方案。本任务不自动覆盖错误码或删除历史。
 
 真实子 Agent 创建和企业 MCP 仍关闭；未实施 U3 wire 计量、价格表/成本硬限额、分布式预算、持久化恢复、线程强杀或多租户沙箱。没有验证真实付费模型账单或远端企业 MCP。Task 2.6 待审查后执行。
+
+后续状态：Task 2.6 已按用户授权接入循环检测及 0005 安全原因迁移，详见 [实施记录](phase2-task2.6.md)。本文件保留 Task 2.5 的历史测试数字和当时版本；部署命令 upgrade head 将升级到当前最新版本。

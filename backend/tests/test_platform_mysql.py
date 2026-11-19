@@ -13,7 +13,7 @@ from alembic import command
 from alembic.config import Config
 from app import main
 from app.auth import password_hasher
-from app.db.async_engine import create_engine, session_factory
+from app.db.async_engine import SCHEMA_REVISION, create_engine, session_factory
 from app.db.engine import create_database_engine
 from app.db.migrate import apply_schema
 from app.db.schema import (
@@ -54,7 +54,7 @@ def mysql_name():
             command.upgrade(config, "head")
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0004_harness_stop_reasons"
+                == SCHEMA_REVISION
             )
             # Empty-data roundtrip validates backward compatibility without
             # rewriting any historical message codes.
@@ -673,6 +673,7 @@ def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
                 "queue_timeout",
                 "cleanup_timeout",
                 "worker_unavailable",
+                "loop_detected",
                 "command_not_available",
                 "PRIVATE-UNTRUSTED-CODE",
             ]
@@ -713,11 +714,25 @@ def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
             before = connection.execute(
                 text("SELECT error_code, COUNT(*) FROM messages GROUP BY error_code")
             ).all()
-            with pytest.raises(RuntimeError, match="Harness stop records"):
-                command.downgrade(config, "0003_model_credentials")
+            # Verify the 0004 data guard directly at the current head. A
+            # multi-revision downgrade can commit an earlier MySQL DDL step.
+            from alembic.migration import MigrationContext
+            from alembic.operations import Operations
+            from alembic.script import ScriptDirectory
+
+            migration = ScriptDirectory.from_config(config).get_revision(
+                "0004_harness_stop_reasons"
+            )
+            with (
+                Operations.context(MigrationContext.configure(connection)),
+                pytest.raises(RuntimeError, match="Harness stop records"),
+            ):
+                migration.module.downgrade()
+            with pytest.raises(RuntimeError, match="Loop stop records"):
+                command.downgrade(config, "0004_harness_stop_reasons")
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0004_harness_stop_reasons"
+                == SCHEMA_REVISION
             )
             assert (
                 connection.execute(

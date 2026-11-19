@@ -296,7 +296,7 @@ class Message(Identity, Timestamps, Base):
             name="ck_messages_token_total",
         ),
         CheckConstraint(
-            "error_code IS NULL OR (status IN ('failed', 'cancelled') AND error_code IN ('agent_execution_failed', 'client_disconnected', 'server_shutdown', 'command_not_available', 'budget_exceeded', 'deadline_exceeded', 'usage_unavailable', 'queue_timeout', 'cleanup_timeout', 'worker_unavailable'))",
+            "error_code IS NULL OR (status IN ('failed', 'cancelled') AND error_code IN ('agent_execution_failed', 'client_disconnected', 'server_shutdown', 'command_not_available', 'budget_exceeded', 'deadline_exceeded', 'usage_unavailable', 'queue_timeout', 'cleanup_timeout', 'worker_unavailable', 'loop_detected'))",
             name="ck_messages_error_code",
         ),
         CheckConstraint(

@@ -681,6 +681,8 @@ def test_partial_real_sdk_assembly_closes_the_last_successful_owner(stage):
                 from nanobot.command.router import CommandRouter
                 self.commands = CommandRouter()
                 self.provider, self.closed = provider, False
+            def register_runtime_context_provider(self, provider):
+                self.runtime_context_provider = provider
             async def aclose(self):
                 self.closed = True
                 await self.provider.aclose()

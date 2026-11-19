@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 if TYPE_CHECKING:
     from app.runtime.types import RunRequest
@@ -19,12 +19,22 @@ class HarnessConfig(BaseModel):
 
     enabled: bool = False
     denied_tools: tuple[str, ...] = ()
+    loop_detection: bool = True
+    loop_warn_after: int = Field(default=3, ge=2, le=14)
+    loop_deny_after: int = Field(default=5, ge=3, le=15)
+    loop_stop_after: int = Field(default=8, ge=4, le=16)
     max_model_attempts: int = Field(default=40, ge=0, le=10000)
     max_tool_calls: int = Field(default=100, ge=0, le=10000)
     max_total_tokens: int | None = Field(default=None, ge=1)
     queue_timeout_s: float = Field(default=30.0, gt=0, allow_inf_nan=False)
     execution_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
     cleanup_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def ordered_loop_thresholds(self):
+        if not self.loop_warn_after < self.loop_deny_after < self.loop_stop_after:
+            raise ValueError("Loop thresholds must satisfy warn < deny < stop")
+        return self
 
     @field_validator("denied_tools", mode="before")
     @classmethod

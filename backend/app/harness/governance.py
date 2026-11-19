@@ -16,6 +16,7 @@ from app.harness.controller import (
     current_run_context,
     current_run_controller,
 )
+from app.harness.loops import FingerprintLimitError, LoopAction
 
 
 class GovernanceUnavailable(ToolExecutionAborted):
@@ -26,6 +27,17 @@ class BudgetExecutionError(ToolExecutionAborted, ExecutionControlError):
     def __init__(self, reason: str):
         super().__init__("Execution stopped by configured limits")
         self.reason = reason
+
+
+class LoopExecutionError(ToolExecutionAborted, ExecutionControlError):
+    reason = "loop_detected"
+
+    def __init__(self):
+        super().__init__("Execution stopped after repeated tool outcomes")
+
+
+_LOOP_WARNING = "[Harness loop warning] Repeated tool outcomes show no new progress. Change parameters or approach; do not repeat this call."
+_LOOP_DENIED = "Repeated tool call refused because no new progress was observed. Choose a different approach."
 
 
 class NativeCommandDenied(ToolExecutionAborted):
@@ -81,6 +93,26 @@ class ToolGovernance:
             self.controller.record_stop(StopReason.POLICY_DENIED)
             raise NativeCommandDenied("Native commands are not available")
 
+    async def loop_context(self, request):
+        from nanobot.runtime_context import (
+            RuntimeContextBlock,
+            wrap_runtime_context_lines,
+        )
+
+        self._require_run()
+        if not self.controller.context.policy.loop_detection:
+            return None
+        if request.session_key != f"agentcore:{self.controller.context.session_id}":
+            self._unavailable()
+        return RuntimeContextBlock(
+            source="harness_loop_policy",
+            content=wrap_runtime_context_lines(
+                [
+                    "Loop safeguard: respect Harness warnings and refusals. Choose a different approach after unchanged tool outcomes; keep read-only polling finite and look for state changes."
+                ]
+            ),
+        )
+
     def before_spawn(self) -> None:
         self._require_run()
         # No child tasks until root lifetime, budgets and scope propagation are
@@ -119,19 +151,79 @@ class ToolGovernance:
                 "Tool is not available for this run", error_code="policy_denied"
             )
         try:
-            reservation, _ = self.controller.budget.reserve("tool")
-        except BudgetLimitError as error:
-            self._budget_failure(error)
-        except Exception:  # noqa: BLE001 - Reservation is required execution control.
-            self._budget_failure(BudgetLimitError("execution_failed"))
-        try:
-            return await self.controller.resources.execute(
-                lambda: tool.execute(**params)
+            admission = self.controller.loops.before(
+                self._require_run().scope_id,
+                f"{type(tool).__module__}.{type(tool).__qualname__}:{tool.name}",
+                params,
+                read_only=bool(tool.read_only),
             )
-        except BudgetLimitError as error:
-            self._budget_failure(error)
+        except FingerprintLimitError:
+            return ToolResult.error(
+                "Tool arguments exceed loop detection bounds",
+                error_code="loop_input_rejected",
+            )
+        except Exception:  # noqa: BLE001 - Required detector failures must close admission.
+            self._unavailable()
+        if admission.action == LoopAction.STOP:
+            self.controller.record_stop(StopReason.LOOP_DETECTED)
+            raise LoopExecutionError()
+        if admission.action == LoopAction.DENY:
+            return ToolResult.error(_LOOP_DENIED, error_code="loop_call_denied")
+        try:
+            try:
+                reservation, _ = self.controller.budget.reserve("tool")
+            except BudgetLimitError as error:
+                self._budget_failure(error)
+            except Exception:  # noqa: BLE001 - Reservation is required execution control.
+                self._budget_failure(BudgetLimitError("execution_failed"))
+            try:
+                try:
+                    result = await self.controller.resources.execute(
+                        lambda: tool.execute(**params)
+                    )
+                except (BudgetLimitError, ToolExecutionAborted, ExecutionControlError):
+                    raise
+                except Exception as error:
+                    warning = self._loop_complete(
+                        admission.ticket,
+                        [
+                            type(error).__module__,
+                            type(error).__qualname__,
+                            error.args,
+                        ],
+                        error=True,
+                        exception=True,
+                    )
+                    if warning:
+                        return ToolResult.error(
+                            _LOOP_WARNING, error_code="loop_warning"
+                        )
+                    raise
+                warning = self._loop_complete(
+                    admission.ticket,
+                    result,
+                    error=isinstance(result, ToolResult) and result.is_error,
+                    error_code=getattr(result, "error_code", None),
+                )
+                if warning and isinstance(result, str):
+                    return ToolResult(
+                        result + "\n\n" + _LOOP_WARNING,
+                        is_error=isinstance(result, ToolResult) and result.is_error,
+                        error_code=getattr(result, "error_code", None),
+                    )
+                return result
+            except BudgetLimitError as error:
+                self._budget_failure(error)
+            finally:
+                self._settle(reservation)
         finally:
-            self._settle(reservation)
+            self.controller.loops.abandon(admission.ticket)
+
+    def _loop_complete(self, ticket, outcome, **classification):
+        try:
+            return self.controller.loops.complete(ticket, outcome, **classification)
+        except Exception:  # noqa: BLE001 - Lost outcome tracking cannot enable new work.
+            self._unavailable()
 
     def _budget_failure(self, error):
         try:

@@ -12,13 +12,14 @@ from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
 from app.runtime.privacy import credential_values
 from app.runtime.types import RunEvent, RuntimeConfig
 
-_BUDGET_STOP_REASONS = {
+_HARNESS_STOP_REASONS = {
     "budget_exceeded",
     "deadline_exceeded",
     "usage_unavailable",
     "queue_timeout",
     "cleanup_timeout",
     "worker_unavailable",
+    "loop_detected",
 }
 
 
@@ -130,6 +131,8 @@ def build_bot(
 
         register_goal_command(loop.commands)
         governance.bind_commands(loop.commands.command_name)
+        if governance.controller.context.policy.loop_detection:
+            loop.register_runtime_context_provider(governance.loop_context)
     return Nanobot(loop, config=settings)
 
 
@@ -339,8 +342,8 @@ class ConfiguredNanobotRuntime:
                 if not isinstance(error_reason, str):
                     error_reason = None
                 if reason != error_reason and (
-                    reason in _BUDGET_STOP_REASONS
-                    or error_reason in _BUDGET_STOP_REASONS
+                    reason in _HARNESS_STOP_REASONS
+                    or error_reason in _HARNESS_STOP_REASONS
                 ):
                     from app.harness.budget import BudgetLimitError
 
@@ -400,7 +403,7 @@ class ConfiguredNanobotRuntime:
             if controller:
                 outcome = controller.finish()
                 status = outcome.state.value
-                if outcome.reason.value in _BUDGET_STOP_REASONS:
+                if outcome.reason.value in _HARNESS_STOP_REASONS:
                     terminal = RunEvent.stopped(request, outcome.reason.value)
             if trace:
                 trace.finish(status, usage)

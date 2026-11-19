@@ -109,6 +109,7 @@ def public_error_code(value: object) -> str:
     allowed = {
         "agent_execution_failed",
         "command_not_available",
+        "loop_detected",
         "budget_exceeded",
         "deadline_exceeded",
         "usage_unavailable",

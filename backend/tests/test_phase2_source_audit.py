@@ -61,6 +61,7 @@ def test_audit_covers_all_sources_and_tasks():
         ROOT / "docs/phase2-task2.4.md",
         ROOT / "docs/upstream-patches.md",
         ROOT / "docs/phase2-task2.5.md",
+        ROOT / "docs/phase2-task2.6.md",
     ],
     ids=lambda p: p.name,
 )

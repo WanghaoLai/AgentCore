@@ -11,6 +11,7 @@ from time import monotonic
 
 from app.harness.budget import BudgetLedger, BudgetSnapshot
 from app.harness.context import RunContext
+from app.harness.loops import LoopDetector, LoopSnapshot
 from app.harness.resources import RunResources
 
 
@@ -39,6 +40,7 @@ class StopReason(StrEnum):
     QUEUE_TIMEOUT = "queue_timeout"
     CLEANUP_TIMEOUT = "cleanup_timeout"
     WORKER_UNAVAILABLE = "worker_unavailable"
+    LOOP_DETECTED = "loop_detected"
 
 
 class LifecyclePhase(StrEnum):
@@ -96,6 +98,7 @@ class RunSnapshot:
     lifecycle: LifecycleSnapshot
     budget: BudgetSnapshot
     stop_reason: StopReason | None
+    loops: LoopSnapshot
 
 
 # The binding is per Task; the root controller is explicitly shared by child
@@ -128,6 +131,7 @@ class RunController:
         self._clock = clock
         self.budget = BudgetLedger(context.policy, clock=clock)
         self.resources = RunResources(self)
+        self.loops = LoopDetector(context.policy, clock=clock)
         self._lock = Lock()
         self._state = RunState.CREATED
         self._created_at = clock()
@@ -217,6 +221,7 @@ class RunController:
             self._state = state
             self._finished_at = self._clock()
             self.budget.close()
+            self.loops.close()
             self._outcome = RunOutcome(state, reason, self._native_stop_reason)
             return self._outcome
 
@@ -244,6 +249,7 @@ class RunController:
                 ),
                 self.budget.snapshot(),
                 self._stop_reason,
+                self.loops.snapshot(),
             )
 
     def observe(self, phase: LifecyclePhase, iteration: int | None = None) -> None:

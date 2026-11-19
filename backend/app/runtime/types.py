@@ -91,6 +91,7 @@ class RunEvent:
     @classmethod
     def stopped(cls, request: RunRequest, reason: str) -> "RunEvent":
         messages = {
+            "loop_detected": "Execution stopped after repeated tool outcomes",
             "budget_exceeded": "Execution budget exceeded",
             "deadline_exceeded": "Execution deadline exceeded",
             "usage_unavailable": "Model usage is unavailable for budget enforcement",

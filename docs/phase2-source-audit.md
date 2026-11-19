@@ -6,7 +6,7 @@
 
 AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。首轮 Task 2.1 材料提交为 `0078727`，本轮继续复核同一运行代码并补充证据；两个批次均未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
 
-后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随后续任务更新到当前源码，N 类行号同步到 Task 2.5 的显式补丁后源码，L/D 快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。Task 2.3 随后接入原生生命周期观测与上下文检查，见 [实施记录](phase2-task2.3.md)；Task 2.4 随后实现统一工具准入与命令/子任务关闭边界，见 [实施记录](phase2-task2.4.md) 和 [原生补丁记录](upstream-patches.md)；Task 2.5 随后接入根预算和期限，见 [实施记录](phase2-task2.5.md)；以下 F 风险表保留 Task 2.1 历史判断。
+后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随后续任务更新到当前源码，N 类行号同步到 Task 2.5 的显式补丁后源码，L/D 快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。Task 2.3 随后接入原生生命周期观测与上下文检查，见 [实施记录](phase2-task2.3.md)；Task 2.4 随后实现统一工具准入与命令/子任务关闭边界，见 [实施记录](phase2-task2.4.md) 和 [原生补丁记录](upstream-patches.md)；Task 2.5 随后接入根预算和期限，见 [实施记录](phase2-task2.5.md)；Task 2.6 随后实现有界循环检测，见 [实施记录](phase2-task2.6.md)，未修改参考项目；以下 F 风险表保留 Task 2.1 历史判断。
 
 | Task 2.1 原始快照 | tracked files | SHA-256 | License |
 | --- | --- | --- | --- |
@@ -28,9 +28,9 @@ Task 2.5 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | --- | --- | --- | --- |
 | A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L115) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
 | A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L28) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
-| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L41) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
-| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L83) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L199) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L42) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
+| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L84) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L202) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
 | A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L167) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
@@ -39,10 +39,12 @@ Task 2.5 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L276) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
 | A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L46) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
 | A13 | [backend/app/services/resources.py](../backend/app/services/resources.py#L64) | `resource` | ChatSession 按 user_id 过滤；Agent/Model 按租户及共享/所有者过滤。 |
-| A14 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L37) | `ToolGovernance` | Task 2.4：受管执行入口的每 run 策略。 |
+| A14 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L49) | `ToolGovernance` | Task 2.4：受管执行入口的每 run 策略。 |
 | A15 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L84) | `NanobotRuntimeAdapter._check_input` | Task 2.4：SDK 前命令准入及必要对象校验。 |
 | A16 | [backend/app/harness/budget.py](../backend/app/harness/budget.py#L30) | `BudgetLedger` | Task 2.5：根共享预留和幂等结算。 |
 | A17 | [backend/app/harness/resources.py](../backend/app/harness/resources.py#L30) | `RunResources` | Task 2.5：等待期限与资源所有权。 |
+| A18 | [backend/app/harness/loops.py](../backend/app/harness/loops.py#L137) | `LoopDetector` | Task 2.6：scope 证据、分级控制及有界私密指纹。 |
+| A19 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L96) | `ToolGovernance.loop_context` | Task 2.6：固定策略经原生 context provider 投递，动态告警走 ToolResult。 |
 | N01 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L145) | `Nanobot.run` | 公开 hooks/attributes；capture 后调用 process_direct。 |
 | N02 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L206) | `Nanobot.run_streamed` | 创建流式后台 Task 与 RunStream。 |
 | N03 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L91) | `Nanobot.from_config` | 原生完整装配含 MCPProvider，与平台 build_bot 不同。 |
