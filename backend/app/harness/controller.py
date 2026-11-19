@@ -30,6 +30,7 @@ class StopReason(StrEnum):
     EXECUTION_FAILED = "execution_failed"
     STREAM_INCOMPLETE = "stream_incomplete"
     CLEANUP_FAILED = "cleanup_failed"
+    POLICY_DENIED = "policy_denied"
 
 
 class LifecyclePhase(StrEnum):

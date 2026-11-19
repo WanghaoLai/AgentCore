@@ -1,6 +1,6 @@
 # Phase 2 Agent Harness 技术设计与实施计划
 
-> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。本文其余执行治理、预算、新事件和原生扩展接口仍为未实现的提案。
+> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。工具治理与原生 U0/最小 U1 已按用户授权实施，见 [Task 2.4 实施记录](phase2-task2.4.md)；预算、新事件和其余扩展仍为提案。
 
 ## 1. 审查范围与结论
 
@@ -199,11 +199,11 @@ Hook 顺序固定：原生进度/SDK捕获 → 平台普通观测 → 必要检�
 
 补查证明首版通用 `GovernedTool(Tool)` 代理不是透明适配：`MCPProvider._attach_reconnect_handlers` 和 `_refresh_session_after_termination` 使用 `_MCPWrapperBase` 实例检查；长 server 名称被截断加哈希后，代理还会使服务归属与清理的名称前缀退路失效。`cmd_user_shell` 也检查具体 `ExecTool` 类型并调用 `execute_to_completion`，不经普通 execute。因此不以 `__getattr__`、伪造 `__class__` 或双 Registry 镜像掩盖类型问题。
 
-主方案是 U0：在 native ToolRegistry 中增加可选异步执行 interceptor、一个执行已准备调用的方法，以及保留 interceptor 的受限视图。**`execution_interceptor`、`execute_prepared()`、`restricted()` 均为拟新增 API，当前快照没有这些接口**。平台只实现 interceptor 的策略，不重写 Registry、schema 校验或调度器。
+主方案是 U0：在 native ToolRegistry 中增加可选异步执行 interceptor、一个执行已准备调用的方法，以及保留 interceptor 的受限视图。**上述 API 在 Task 2.1 时为提案，现已在 Task 2.4 以显式 U0 补丁实现**；修改边界及原始/当前指纹见 [补丁记录](upstream-patches.md)。平台只实现 interceptor 的策略，不重写 Registry、schema 校验或调度器。
 
 拟定调用关系：`Runner → native prepare_call → native before_execute_tool → registry.execute_prepared(native_tool, params, call_id) → platform interceptor → native_tool.execute`；`registry.execute(name, params)` 复用相同 prepare/execute_prepared。原生参数错误仍使用原生校验返回，单独记录无效调用尝试。一次准备只校验一次，原生 Tool 对象、并发标记、MCP 身份与 schema 不变。动态 MCP 注册仍加入同一个 native Registry，自然进入同一 interceptor。
 
-`_restore_turn` 当前按 SessionPolicy.disabled_tools 创建普通 Registry，必须改为调用保留同一 interceptor 的 `restricted(disabled_names)`；过滤后可见工具减少、执行策略不会丢失。子 Agent factory 同样构造带 interceptor 的 native Registry。两入口对无 run context 都拒绝，控制类停止异常在 native dispatch/registry 的一般错误转换之前显式透传；单工具 policy deny 则返回原生 `ToolResult.error(..., error_code="policy_denied")`。参数检查后不能改写原始入参扩大权限。
+`_restore_turn` 已在 Task 2.4 改为调用保留同一 interceptor 的 `restricted(disabled_names)`；过滤后可见工具减少、执行策略不会丢失。子 Agent factory 同样构造带 interceptor 的 native Registry。两入口对无 run context 都拒绝，控制类停止异常在 native dispatch/registry 的一般错误转换之前显式透传；单工具 policy deny 则返回原生 `ToolResult.error(..., error_code="policy_denied")`。参数检查后不能改写原始入参扩大权限。
 
 准入顺序：有效 RunContext → 根停止/期限 → 受信工具来源和策略允许 → 参数/目标范围 → 循环检测 → 锁内预算预留 → 超时内原生 execute → finally 结算和释放。Tool 内部实现继续受信；任意代码自行调用裸 `tool.execute()` 不在这个 interceptor 内。平台代码必须禁止新建这样的执行入口，现有命令及 Dream 的额外入口按第 6.4 节关闭，不能在报告中宣称裸对象可直接受控。
 
@@ -213,7 +213,7 @@ U0 未实施或验证不通过时不启用强制模式；若人工审查不接�
 
 | 入口 | 执行边界 | 治理方案 | 未完成时行为 |
 | --- | --- | --- | --- |
-| 主 Runner 工具调用 | `prepare_call → tool.execute` | U0 改为统一 execute_prepared；native Tool 不变 | 强制模式不启动 |
+| 主 Runner 工具调用 | `prepare_call → execute_prepared → tool.execute` | U0 统一 execute_prepared；native Tool 不变 | 强制模式不启动 |
 | Registry 直接 execute | Registry 原有便捷入口 | U0 复用同一 interceptor，不重复扣减 | 缺 context 拒绝 |
 | 内置/entry-point 插件 | ToolLoader.register → native Tool | schema/注册原生复用，执行按来源 allowlist | 未知插件拒绝 |
 | MCP tools/resources/prompts | 原生 MCP wrapper.execute | U0 同一 interceptor，保留 server 与原始 capability 身份 | 显式列表外不装配 |
@@ -231,7 +231,7 @@ U0 未实施或验证不通过时不启用强制模式；若人工审查不接�
 
 ### 6.3 最小上游扩展候选
 
-原生 `AgentLoop.from_config()` 已接受 caller-owned Registry、hooks、hook_factories、Provider，不需要重写主 Loop。补查发现受限 Registry 的构建位置仍需最小调整。确有缺口的候选补丁如下，**本次不实施**：
+原生 `AgentLoop.from_config()` 已接受 caller-owned Registry、hooks、hook_factories、Provider，不需要重写主 Loop。下表保留 Task 2.1 的候选方案；Task 2.4 已实现 U0 和以 registry factory/创建前 guard 为范围的最小 U1，完整 child Hook/预算传播尚未开放。U2/U3 未实施：
 
 | 候选 | 拟修改位置 | 最小目的 | 验收/替代方案 |
 | --- | --- | --- | --- |
@@ -387,6 +387,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.4：工具治理
 
+- 实现状态：统一工具入口与命令/子任务创建前拒绝已接入；详见 [实施记录](phase2-task2.4.md)。真实子 Agent 和 MCP 仍关闭。
 - 现状/问题：Registry.execute 覆写可绕过，子 Agent 自建对象，跨会话工具缺平台归属约束。
 - 目标/范围：SDK 输入前命令准入与原生统一工具执行准入，覆盖 builtins/插件/主子路径；先保持 MCP 禁用，但测试原生 MCP 对象身份和动态注册边界。
 - 文件：新增 `harness/governance.py`、`backend/tests/test_tool_governance.py`；修改 runtime 装配/Adapter；U0 修改 references 中 `agent/tools/{registry,execution}.py` 和 `agent/loop.py`；U1 再涉及 `agent/subagent.py`；新增补丁记录及更新指纹。
@@ -531,9 +532,9 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 | 私有数据与共享知识 | 原生用户会话和 spill 不共享；管理员发布的业务知识可共享；旧数据不猜测归属或自动迁移 | 2.7 |
 | 未完成清理 | 标为不可继续准入，保留所有权与诊断，不谎报释放、不复用运行器 | 2.2/2.5 |
 
-已知缺口尚未修复；这是分析任务的边界。真实外部模型、远端 Langfuse、真实企业 MCP 数据源本次未验收。执行治理/预算新接口也没有实现，当前测试证明的是现有源码事实与风险，而不是未来方案已达标。
+本段记录 Task 2.1 的历史验收边界；Task 2.2–2.4 的已实施范围和剩余缺口以各任务记录为准。真实外部模型、远端 Langfuse、真实企业 MCP 数据源本次未验收。执行治理/预算新接口也没有实现，当前测试证明的是现有源码事实与风险，而不是未来方案已达标。
 
-本次评审通过只允许进入 Task 2.2，不表示 Phase 2 已完成。代码审查应重点检查：所有“现有接口”是否有附文证据、新接口是否明确标注提案、执行治理是否存在 fail-open 路径、预算口径是否诚实、每个计划文件是否有必要，以及测试是否证明真实执行而非仅验证配置存在。
+Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.4 已分别获得用户授权实施，仍不表示 Phase 2 已完成。代码审查应重点检查：所有“现有接口”是否有附文证据、新接口是否明确标注提案、执行治理是否存在 fail-open 路径、预算口径是否诚实、每个计划文件是否有必要，以及测试是否证明真实执行而非仅验证配置存在。
 
 ### 16.1 Task 2.1 交付完成检查
 
@@ -544,4 +545,4 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
 | Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
-| Task 2.2 / 2.3 及后续实现 | 基础设施和生命周期适配已接入；Task 2.4–2.12 未开始 |
+| Task 2.2–2.4 及后续实现 | 基础设施、生命周期和受限能力治理已接入；Task 2.5–2.12 未开始 |

@@ -53,7 +53,14 @@ def test_audit_covers_all_sources_and_tasks():
 
 @pytest.mark.parametrize(
     "document",
-    [AUDIT, DESIGN, ROOT / "docs/phase2-task2.2.md", ROOT / "docs/phase2-task2.3.md"],
+    [
+        AUDIT,
+        DESIGN,
+        ROOT / "docs/phase2-task2.2.md",
+        ROOT / "docs/phase2-task2.3.md",
+        ROOT / "docs/phase2-task2.4.md",
+        ROOT / "docs/upstream-patches.md",
+    ],
     ids=lambda p: p.name,
 )
 def test_review_documents_have_resolvable_local_links(document):
@@ -117,6 +124,11 @@ class ProbeRegistry(ToolRegistry):
     def __init__(self):
         super().__init__()
         self.execute_calls = 0
+        self.prepared_calls = 0
+
+    async def execute_prepared(self, tool, params, *, call_id=None):
+        self.prepared_calls += 1
+        return await super().execute_prepared(tool, params, call_id=call_id)
 
     async def execute(self, name, params):
         self.execute_calls += 1
@@ -140,7 +152,7 @@ async def dispatch(registry, hook):
 """
 
 
-def test_native_runner_dispatches_prepared_tool_directly():
+def test_native_runner_prepared_path_uses_execution_boundary_not_execute_override():
     real_sdk_probe(
         TOOL_PROBE
         + """
@@ -151,6 +163,7 @@ async def scenario():
     settled = await dispatch(registry, AgentHook())
     assert tool.calls == 1
     assert registry.execute_calls == 0
+    assert registry.prepared_calls == 1
     assert len(settled) == 1 and settled[0].result == "ok"
     assert settled[0].event["status"] == "ok"
 asyncio.run(scenario())

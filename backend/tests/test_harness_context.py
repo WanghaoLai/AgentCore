@@ -308,6 +308,8 @@ def runtime_factory(monkeypatch, tmp_path, sdk):
     next_options = {}
 
     def build(*args, **kwargs):
+        if kwargs.get("governance") is not None:
+            kwargs["governance"].bind_commands(lambda text: None)
         bot = Bot(**next_options)
         bot.observe("build")
         bots.append(bot)

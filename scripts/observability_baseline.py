@@ -143,14 +143,25 @@ async def baseline(*, publish=False):
             )
         tool = "TOOL" in user and messages[-1]["role"] != "tool"
         message = {"role": "assistant", "content": PRIVATE if not tool else None}
+        baseline_tool = any(
+            item["function"]["name"] == "baseline_tool"
+            for item in payload.get("tools", [])
+        )
         if tool:
             message["tool_calls"] = [
                 {
                     "id": "private-tool-id",
                     "type": "function",
                     "function": {
-                        "name": "baseline_tool",
-                        "arguments": json.dumps({"fail": "TOOL-ERROR" in user}),
+                        "name": "baseline_tool" if baseline_tool else "message",
+                        "arguments": json.dumps(
+                            {"fail": "TOOL-ERROR" in user}
+                            if baseline_tool
+                            else {
+                                "content": PRIVATE
+                                + ("-FAIL" if "TOOL-ERROR" in user else "")
+                            }
+                        ),
                     },
                 }
             ]
@@ -246,7 +257,19 @@ async def baseline(*, publish=False):
 
             def build(*args, **kwargs):
                 bot = original_build(*args, **kwargs)
-                bot._loop.tools.register(ControlledTool())
+                if kwargs.get("governance") is None:
+                    bot._loop.tools.register(ControlledTool())
+                else:
+                    # Controlled IO body on the real admitted native type. Avoid
+                    # real message delivery suppressing the ordinary SDK reply.
+                    async def execute(content, **kwargs):
+                        return (
+                            ToolResult.error(PRIVATE)
+                            if content.endswith("-FAIL")
+                            else PRIVATE
+                        )
+
+                    bot._loop.tools.get("message").execute = execute
                 return bot
 
             configured.build_bot = build

@@ -1,0 +1,37 @@
+# 固定上游源码补丁记录
+
+## Task 2.4：nanobot U0 与最小 U1
+
+2026-11-19。输入为本仓库 nanobot-ai 0.4.1 固定快照，基线提交 `2fd3116`；不是重新下载外部 HEAD。MIT LICENSE、THIRD_PARTY_NOTICES 和原有版权声明均保留。Learn Claude Code、DeerFlow 没有修改。
+
+原始 nanobot 全树 SHA-256：`c3becd34f2a58157c98c57f716f34ecceff5f8d9f1e8a871d6bc60c8edc7be09`。
+
+Task 2.4 补丁后全树 SHA-256：`60b3695e272a066809090224c3af4a846de943e84e69a79a75eb737a234456d0`，2468 个跟踪文件。当前校验清单见 [upstream-versions.json](upstream-versions.json)，验证方式为 `python scripts/verify_upstreams.py`。
+
+### 原因与范围
+
+仅覆写 Registry.execute 无法控制 Runner 的直接 Tool.execute；代理 Tool 会破坏原生 MCP wrapper 类型、服务器归属、重连和清理。SessionPolicy 受限视图及 SubagentManager 新 Registry 也会丢失策略。已有公开接口不能完整覆盖，因此作下列最小扩展；平台不修改主 Loop 算法，不复制 schema 校验、工具调度、MCP 或子任务管理。
+
+| 补丁 | 文件 / 符号 | 改动与默认兼容性 |
+| --- | --- | --- |
+| U0 | [tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py)：ToolRegistry、ToolExecutionAborted | 新增可选异步 execution_interceptor；execute_prepared 保持原始 Tool 和参数；restricted 保留 interceptor 与原始对象；直接 execute 复用该入口；显式透传控制异常 |
+| U0 | [tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py)：_execute_tool_call_inner | 准备完成后委托 execute_prepared，传 call_id；控制异常与取消同样透传，一般工具异常仍按原生转换 |
+| U0 | [loop.py](../references/nanobot/nanobot/agent/loop.py)：_restore_turn | SessionPolicy 过滤改用 restricted，保留执行约束 |
+| 最小 U1 | [subagent.py](../references/nanobot/nanobot/agent/subagent.py)：__init__、_build_tools、_create_task | 可选 tool_registry_factory 和同步 before_spawn；factory 错误不降级；guard 在 session、Task、运行记录分配前执行 |
+| 最小 U1 | loop.py：__init__ | 仅转传 subagent_registry_factory 与 subagent_before_spawn；from_config 原有 extra 参数通道不变 |
+
+无 interceptor 时仍执行 native Tool.execute；无 factory/guard 时原生子任务路径不变。新增身份检查拒绝已从当前 Registry 移除或替换的 prepared Tool，避免使用失效准备结果执行。接口仅供可信进程内代码调用，execute_prepared 的调用方仍须先 prepare_call；它不是不可信 RPC 入口。
+
+ToolExecutionAborted 是普通 RuntimeError 子类，通过明确的 except 分支透传，没有用 BaseException 绕过异常处理。业务拒绝由平台 interceptor 返回 ToolResult.error(error_code="policy_denied")；执行控制失效抛出该控制异常。原生错误提示、事件和普通工具异常处理保留。
+
+### U1 与原设计差异
+
+原设计提出 registry factory 加额外 turn Hook factories。本任务实际增加 registry factory 和 **创建前 guard**，平台始终关闭真实子 Agent 创建。没有添加尚无消费场景的 child Hook factory，也没有宣称已完成 child scope、生命周期和根预算传播。factory 已用于真实 _build_tools 验证；guard 已覆盖 spawn/run_inline 两个创建入口且分配数量为零。未来开放真实子 Agent 时需另行完成作用域、Hook 预构造、预算、异常和取消验收。
+
+### 验证、回滚与版本维护
+
+验证明细见 [Task 2.4 实施记录](phase2-task2.4.md)：平台真实 Runner/SDK 测试、341 项受影响原生回归，以及 2 项本机 HTTP MCP 重连测试。后两项最初受沙箱端口限制，解除该测试环境限制后通过；未跳过。原生异步回归使用上游已声明的 pytest-asyncio 开发依赖，平台开发清单补入该测试依赖，无新生产依赖。
+
+回滚本任务完整 commit（包含调用侧、原生修改、指纹和测试），不能仅回滚 native 扩展而保留启用的治理调用侧。存在后续提交时按 Git 依赖检查后 revert；不得硬重置用户内容。关闭 HARNESS 可恢复既有平台能力装配，但保留可选原生扩展；旧调用者不传新参数时走原有能力路径。
+
+升级 nanobot 时先比较上述四个源码文件和实际调用链，重放全部扩展契约及受影响原生测试，再更新清单；不允许仅改指纹以掩盖补丁丢失。

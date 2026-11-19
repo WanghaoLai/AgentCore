@@ -3,3 +3,6 @@ nanobot: pyproject.toml 版本 0.4.1，使用本地 editable 安装。
 完整 tracked file SHA-256 见 upstream-versions.json；运行 scripts/verify_upstreams.py 验证。
 Learn Claude Code 与 DeerFlow 为参考资料，未替换当前 Runtime。
 三者 MIT 许可证及原始版权声明保持在各参考目录中。
+
+Task 2.4 对 nanobot 增加 U0 与最小 U1 补丁；来源原始指纹及差异、兼容性、回滚见 upstream-patches.md。
+upstream-versions.json 现记录带补丁的工作快照；另外两份参考源码未变。

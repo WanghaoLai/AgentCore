@@ -30,6 +30,7 @@ class NanobotRuntimeAdapter:
         secrets: set[str] | frozenset[str] = frozenset(),
         trace=None,
         controller: RunController | None = None,
+        governance=None,
     ):
         self.bot = bot
         self._secrets = frozenset(secrets)
@@ -37,6 +38,7 @@ class NanobotRuntimeAdapter:
         self._lock = asyncio.Lock()
         self.trace = trace
         self.controller = controller
+        self.governance = governance
 
     def _activation(self):
         return self.controller.activate() if self.controller else nullcontext()
@@ -79,6 +81,15 @@ class NanobotRuntimeAdapter:
             hooks.extend(prepare_run_hooks(self.controller))
         return {"hooks": hooks} if hooks else {}
 
+    def _check_input(self, request):
+        if self.controller is not None and self.governance is None:
+            from app.harness.governance import GovernanceUnavailable
+
+            self._record_stop(StopReason.SETUP_FAILED)
+            raise GovernanceUnavailable("Tool execution governance is unavailable")
+        if self.governance is not None:
+            self.governance.check_input(request.message)
+
     async def run(self, request: RunRequest) -> RunResult:
         try:
             async with self._lock:
@@ -87,6 +98,7 @@ class NanobotRuntimeAdapter:
                     self._activation(),
                     self.trace.activate() if self.trace else nullcontext(),
                 ):
+                    self._check_input(request)
                     result = await self.bot.run(
                         request.message,
                         session_key=f"agentcore:{request.session_id}",
@@ -129,6 +141,7 @@ class NanobotRuntimeAdapter:
                     self._activation(),
                     self.trace.activate() if self.trace else nullcontext(),
                 ):
+                    self._check_input(request)
                     handle = await self.bot.run_streamed(
                         request.message,
                         session_key=f"agentcore:{request.session_id}",
@@ -224,8 +237,16 @@ class NanobotRuntimeAdapter:
         except (asyncio.CancelledError, GeneratorExit):
             self._record_stop(StopReason.CANCELLED)
             raise
-        except Exception:  # noqa: BLE001 - Only the fixed public failure is safe to expose.
+        except Exception as error:  # noqa: BLE001 - Only fixed public failures are safe.
             self._record_stop(StopReason.EXECUTION_FAILED)
-            terminal = RunEvent.failed(request)
+            if self.governance is not None:
+                from app.harness.governance import NativeCommandDenied
+
+                if isinstance(error, NativeCommandDenied):
+                    terminal = RunEvent.command_denied(request)
+                else:
+                    terminal = RunEvent.failed(request)
+            else:
+                terminal = RunEvent.failed(request)
         # Emit the terminal event after releasing the SDK stream and lock.
         yield terminal

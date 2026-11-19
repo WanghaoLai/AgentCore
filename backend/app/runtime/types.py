@@ -75,3 +75,15 @@ class RunEvent:
                 "message": "Agent execution failed",
             },
         )
+
+    @classmethod
+    def command_denied(cls, request: RunRequest) -> "RunEvent":
+        return cls(
+            "run.failed",
+            request.run_id,
+            request.session_id,
+            {
+                "code": "command_not_available",
+                "message": "Native commands are not available",
+            },
+        )

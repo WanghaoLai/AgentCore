@@ -6,13 +6,15 @@
 
 AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。首轮 Task 2.1 材料提交为 `0078727`，本轮继续复核同一运行代码并补充证据；两个批次均未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
 
-后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随后续任务更新到当前源码，参考项目 N/L/D 的快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。Task 2.3 随后接入原生生命周期观测与上下文检查，见 [实施记录](phase2-task2.3.md)；没有修复统一工具准入或预算旁路。
+后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随后续任务更新到当前源码，N 类行号同步到 Task 2.4 的显式补丁后源码，L/D 快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。Task 2.3 随后接入原生生命周期观测与上下文检查，见 [实施记录](phase2-task2.3.md)；Task 2.4 随后实现统一工具准入与命令/子任务关闭边界，见 [实施记录](phase2-task2.4.md) 和 [原生补丁记录](upstream-patches.md)；预算仍未实现。以下 F 风险表保留 Task 2.1 历史判断。
 
-| 快照 | tracked files | SHA-256 | License |
+| Task 2.1 原始快照 | tracked files | SHA-256 | License |
 | --- | --- | --- | --- |
 | nanobot | 2468 | `c3becd34f2a58157c98c57f716f34ecceff5f8d9f1e8a871d6bc60c8edc7be09` | MIT |
 | learn-claude-code | 417 | `187c31f9e2361097d54415d5b711842c6914e7b187b44d6f5afadceabda224ba` | MIT |
 | deer-flow | 4878 | `69cfa4a28fa065a42f888ed8c33a135d1092a4e2980d911cc1823eb60be234cb` | MIT |
+
+Task 2.4 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，原始指纹保留在上表；补丁只涉及四个执行扩展文件。
 
 固定指纹算法：按 Git 跟踪路径排序，对 `path + NUL + bytes + NUL` 求 SHA-256；验证器见 [verify_upstreams.py](../scripts/verify_upstreams.py)。nanobot-ai 0.4.1 实际 editable 到本项目 references/nanobot；版本字符串不能单独证明 API 相同。
 
@@ -28,8 +30,8 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L28) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
 | A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L32) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
 | A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L74) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L129) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
-| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L115) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L147) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L127) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
 | A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L6) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
@@ -37,27 +39,29 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L276) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
 | A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L46) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
 | A13 | [backend/app/services/resources.py](../backend/app/services/resources.py#L64) | `resource` | ChatSession 按 user_id 过滤；Agent/Model 按租户及共享/所有者过滤。 |
+| A14 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L27) | `ToolGovernance` | Task 2.4：受管执行入口的每 run 策略。 |
+| A15 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L84) | `NanobotRuntimeAdapter._check_input` | Task 2.4：SDK 前命令准入及必要对象校验。 |
 | N01 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L145) | `Nanobot.run` | 公开 hooks/attributes；capture 后调用 process_direct。 |
 | N02 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L206) | `Nanobot.run_streamed` | 创建流式后台 Task 与 RunStream。 |
 | N03 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L91) | `Nanobot.from_config` | 原生完整装配含 MCPProvider，与平台 build_bot 不同。 |
-| N04 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L453) | `AgentLoop.from_config` | 调用方 Registry、Provider 和额外装配参数。 |
-| N05 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L664) | `AgentLoop.register_runtime_context_provider` | 公开上下文 provider 注册与取消注册。 |
-| N06 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1091) | `AgentLoop._run_agent_loop` | 原生 turn Hook 构造、执行策略、Runner spec 与会话。 |
+| N04 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L457) | `AgentLoop.from_config` | 调用方 Registry、Provider 和额外装配参数。 |
+| N05 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L668) | `AgentLoop.register_runtime_context_provider` | 公开上下文 provider 注册与取消注册。 |
+| N06 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1095) | `AgentLoop._run_agent_loop` | 原生 turn Hook 构造、执行策略、Runner spec 与会话。 |
 | N07 | [references/nanobot/nanobot/agent/hook.py](../references/nanobot/nanobot/agent/hook.py#L67) | `AgentHook` | 生命周期全集，reraise 参数。 |
 | N08 | [references/nanobot/nanobot/agent/hook.py](../references/nanobot/nanobot/agent/hook.py#L201) | `CompositeHook._for_each_hook_safe` | 默认吞普通异常；reraise=True 时传播。 |
 | N09 | [references/nanobot/nanobot/agent/turn_hooks.py](../references/nanobot/nanobot/agent/turn_hooks.py#L41) | `build_agent_turn_hook` | 工厂构造异常被忽略；ephemeral 可跳额外 Hook。 |
 | N10 | [references/nanobot/nanobot/agent/runner.py](../references/nanobot/nanobot/agent/runner.py#L400) | `AgentRunner._run_core` | 循环条件含 continuation；工具和恢复/收尾等调用。 |
 | N11 | [references/nanobot/nanobot/agent/runner.py](../references/nanobot/nanobot/agent/runner.py#L970) | `AgentRunner._invoke_model` | before_model_request 位于逻辑请求边界，内部 retry 不再触发它。 |
 | N12 | [references/nanobot/nanobot/agent/runner.py](../references/nanobot/nanobot/agent/runner.py#L1333) | `AgentRunner._try_finalize_after_max_iterations` | 迭代耗尽之后仍可能追加模型收尾，部分异常被捕获。 |
-| N13 | [references/nanobot/nanobot/agent/tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py#L54) | `execute_tool_calls` | 并发分批、任务取消与结算，不能另写无约束 gather。 |
-| N14 | [references/nanobot/nanobot/agent/tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py#L135) | `_execute_tool_call_inner` | prepare_call 后直接 tool.execute；错误转换和 Hook 回调。 |
-| N15 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L120) | `ToolRegistry.prepare_call` | 工具查找、legacy context、参数解包与原生 schema 校验。 |
-| N16 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L197) | `ToolRegistry.execute` | 独立便捷入口，但不是 Runner 的统一入口。 |
+| N13 | [references/nanobot/nanobot/agent/tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py#L59) | `execute_tool_calls` | 并发分批、任务取消与结算，不能另写无约束 gather。 |
+| N14 | [references/nanobot/nanobot/agent/tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py#L140) | `_execute_tool_call_inner` | Task 2.4 后通过 execute_prepared 执行；保留错误转换和 Hook 回调。 |
+| N15 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L129) | `ToolRegistry.prepare_call` | 工具查找、legacy context、参数解包与原生 schema 校验。 |
+| N16 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L224) | `ToolRegistry.execute` | 便捷入口；Task 2.4 后与 Runner 共用 execute_prepared。 |
 | N17 | [references/nanobot/nanobot/agent/tools/loader.py](../references/nanobot/nanobot/agent/tools/loader.py#L89) | `ToolLoader.load` | 默认工具和 entry-point 插件注册，可保留 caller-supplied 工具。 |
 | N18 | [references/nanobot/nanobot/agent/tools/base.py](../references/nanobot/nanobot/agent/tools/base.py#L75) | `Tool` | Tool 扩展元数据与执行协议，基类方法需要显式委托。 |
-| N19 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L558) | `SubagentManager._build_tools` | 自行创建 ToolRegistry，加载 subagent scope。 |
-| N20 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L794) | `SubagentManager._run_admitted_subagent` | 独立 Hook 链，捕获 LLMRuntime，单独 Runner 调用。 |
-| N21 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L1021) | `SubagentManager.close` | 子任务/进程资源的有界清理，仍需平台检查 pending work。 |
+| N19 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L562) | `SubagentManager._build_tools` | Task 2.4 后可注入 factory；默认仍创建 Registry，加载 subagent scope。 |
+| N20 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L805) | `SubagentManager._run_admitted_subagent` | 独立 Hook 链，捕获 LLMRuntime，单独 Runner 调用。 |
+| N21 | [references/nanobot/nanobot/agent/subagent.py](../references/nanobot/nanobot/agent/subagent.py#L1032) | `SubagentManager.close` | 子任务/进程资源的有界清理，仍需平台检查 pending work。 |
 | N22 | [references/nanobot/nanobot/agent/tools/subagent.py](../references/nanobot/nanobot/agent/tools/subagent.py#L86) | `SubagentTool.execute` | create/send/cancel/check，create 不随 exec/file 开关关闭。 |
 | N23 | [references/nanobot/nanobot/goal/assembly.py](../references/nanobot/nanobot/goal/assembly.py#L18) | `install_goal` | 安装 create_goal/update_goal 和 GoalExecutionPolicy。 |
 | N24 | [references/nanobot/nanobot/goal/runtime.py](../references/nanobot/nanobot/goal/runtime.py#L29) | `GoalExecutionScope.continuation_prompt` | 持久 Goal 可能继续循环，隐藏工具不清除历史 Goal。 |
@@ -85,8 +89,8 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | N46 | [references/nanobot/nanobot/utils/runtime.py](../references/nanobot/nanobot/utils/runtime.py#L108) | `repeated_external_lookup_error` | 已有相同 web_search/web_fetch 目标节流。 |
 | N47 | [references/nanobot/nanobot/utils/runtime.py](../references/nanobot/nanobot/utils/runtime.py#L171) | `repeated_workspace_violation_error` | 已有相同目标越界重试提示。 |
 | N48 | [references/nanobot/nanobot/config/schema.py](../references/nanobot/nanobot/config/schema.py#L401) | `MCPServerConfig` | 真实 transport/header/env/timeout/enabled_tools 配置。 |
-| N49 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L2016) | `AgentLoop._dispatch_command` | 命令阶段先于 BUILD/RUN；不会经过 AgentRunner Hooks。 |
-| N50 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1943) | `AgentLoop._restore_turn` | disabled_tools 创建新的普通 Registry，但保留原 Tool 引用。 |
+| N49 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L2015) | `AgentLoop._dispatch_command` | 命令阶段先于 BUILD/RUN；不会经过 AgentRunner Hooks。 |
+| N50 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1947) | `AgentLoop._restore_turn` | disabled_tools 创建新的普通 Registry，但保留原 Tool 引用。 |
 | N51 | [references/nanobot/nanobot/command/router.py](../references/nanobot/nanobot/command/router.py#L167) | `CommandRouter.dispatch` | 直接 SDK 只走 exact/prefix，与 priority dispatch 区分。 |
 | N52 | [references/nanobot/nanobot/command/router.py](../references/nanobot/nanobot/command/router.py#L42) | `normalize_command_text` | 大小写、空白和 /cmd@bot 的规范化需复用 native。 |
 | N53 | [references/nanobot/nanobot/command/builtin.py](../references/nanobot/nanobot/command/builtin.py#L850) | `register_core_commands` | 即使工具关闭，核心 slash commands 仍会被注册。 |
@@ -99,8 +103,8 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | N60 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L1616) | `MCPProvider._attach_reconnect_handlers` | 通过 _MCPWrapperBase 实例类型检查设置重连。 |
 | N61 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L1716) | `_tool_belongs_to_server` | 原生类型识别服务器；普通代理会退到可能失效的名称前缀判断。 |
 | N62 | [references/nanobot/nanobot/agent/tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py#L537) | `_MCPWrapperBase._refresh_session_after_termination` | 重连返回的 Tool 也必须保持 _MCPWrapperBase 类型。 |
-| N63 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1653) | `AgentLoop._aclose_unlocked` | 等待追踪的后台任务无内部总期限，随后逐项关闭资源。 |
-| N64 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1713) | `AgentLoop.schedule_background` | 仅通过此入口注册的任务纳入 _background_tasks 集合。 |
+| N63 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1657) | `AgentLoop._aclose_unlocked` | 等待追踪的后台任务无内部总期限，随后逐项关闭资源。 |
+| N64 | [references/nanobot/nanobot/agent/loop.py](../references/nanobot/nanobot/agent/loop.py#L1717) | `AgentLoop.schedule_background` | 仅通过此入口注册的任务纳入 _background_tasks 集合。 |
 | N65 | [references/nanobot/nanobot/sdk/streaming.py](../references/nanobot/nanobot/sdk/streaming.py#L84) | `RunStream.aclose` | 取消并等待 SDK Task，本方法本身没有硬性超时。 |
 | N66 | [references/nanobot/nanobot/session/types.py](../references/nanobot/nanobot/session/types.py#L42) | `SessionTypes.public_history` | public_history 是 native 类型可见性，不是平台 user 授权。 |
 | N67 | [references/nanobot/nanobot/session/history.py](../references/nanobot/nanobot/session/history.py#L277) | `SessionHistoryReader.read` | 按 native public_history 与当前 session 排除过滤。 |
@@ -111,6 +115,9 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | N72 | [references/nanobot/nanobot/agent/runner.py](../references/nanobot/nanobot/agent/runner.py#L371) | `AgentRunner._initial_transcript_and_compaction` | 实际 Runner 必须提供 consolidate_history，初始消息两模式互斥。 |
 | N73 | [references/nanobot/nanobot/agent/tools/message.py](../references/nanobot/nanobot/agent/tools/message.py#L141) | `MessageTool.execute` | 消息发送是 bus 投递，SDK 单独装配不代表接通平台 SSE。 |
 | N74 | [references/nanobot/nanobot/session/location.py](../references/nanobot/nanobot/session/location.py#L26) | `SessionLocation.__init__` | sessions_root 下还按 workspace ID 划分原生存储命名空间。 |
+| N75 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L214) | `ToolRegistry.execute_prepared` | U0 新增：保留原生 Tool 的执行边界。 |
+| N76 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L206) | `ToolRegistry.restricted` | U0 新增：受限视图继承执行约束。 |
+| N77 | [references/nanobot/nanobot/agent/tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py#L30) | `ToolExecutionAborted` | U0 新增：明确透传的执行控制异常。 |
 | L01 | [references/learn-claude-code/s03_permission/code.py](../references/learn-claude-code/s03_permission/code.py#L203) | `check_permission` | 实际工具执行之前的 deny/rules/ask 教学管线。 |
 | L02 | [references/learn-claude-code/s04_hooks/code.py](../references/learn-claude-code/s04_hooks/code.py#L142) | `trigger_hooks` | 教学 Hook 返回值可阻断，与 nanobot 返回 None 的协议不同。 |
 | L03 | [references/learn-claude-code/s06_subagent/code.py](../references/learn-claude-code/s06_subagent/code.py#L276) | `run_subagent` | 独立上下文和受限工具的教学子 Agent。 |
@@ -293,4 +300,4 @@ F03 已有 synthetic native 复现，仍未进行业务数据渗透；F07 的动
 
 三份 [nanobot 许可证](../references/nanobot/LICENSE)、[Learn Claude Code 许可证](../references/learn-claude-code/LICENSE)、[DeerFlow 许可证](../references/deer-flow/LICENSE) 均保留原文与版权。本次没有复制原实现进入平台功能代码，也没有更改参考快照。
 
-后续优先 public SDK/adapter。U0/U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 每个任务独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.2 已由用户指示开始，但没有实施上述原生补丁。
+后续优先 public SDK/adapter。U0/U1/U2/U3 候选只在主设计中记录，不是本次已经增加的原生接口；实施时逐项记录具体补丁、默认兼容性、测试和回滚提交。AgentCore 每个任务独立 commit，保留工作区既有改动，不使用 git add 全仓库或重置用户暂存区。Task 2.4 已按用户授权实施 U0 和最小 U1，详见补丁记录；U2/U3 未实施。

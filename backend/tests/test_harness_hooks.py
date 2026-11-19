@@ -252,6 +252,8 @@ def test_required_checkpoint_factory_failure_never_calls_sdk(
         bot = Bot()
 
         def build(*args, **kwargs):
+            if kwargs.get("governance") is not None:
+                kwargs["governance"].bind_commands(lambda text: None)
             captured.append(current_run_controller())
             return bot
 
@@ -525,9 +527,13 @@ def test_tool_observation_construction_failure_keeps_harness_and_business_result
 
         monkeypatch.setattr(telemetry, "ToolObservationHook", broken)
         trace = SimpleNamespace(span=object(), activate=nullcontext)
-        result = await NanobotRuntimeAdapter(Bot(), controller=run, trace=trace).run(
-            incoming
-        )
+        from app.harness.governance import ToolGovernance
+
+        governance = ToolGovernance(run)
+        governance.bind_commands(lambda text: None)
+        result = await NanobotRuntimeAdapter(
+            Bot(), controller=run, trace=trace, governance=governance
+        ).run(incoming)
         assert result.content == "safe-final"
         assert [type(hook) for hook in captured] == [
             integration.LifecycleObservationHook,

@@ -71,7 +71,9 @@ def sdk_config(config: RuntimeConfig, *, workspace=None, source=None):
     return result
 
 
-def build_bot(config, workspace, source, *, trace=None, resource_stack=None):
+def build_bot(
+    config, workspace, source, *, trace=None, resource_stack=None, governance=None
+):
     from nanobot import Nanobot
     from nanobot.agent.hooks import create_file_edit_activity_hook
     from nanobot.agent.loop import AgentLoop
@@ -96,11 +98,27 @@ def build_bot(config, workspace, source, *, trace=None, resource_stack=None):
     loop = AgentLoop.from_config(
         settings,
         hook_factories=[create_file_edit_activity_hook],
-        tool_registry=ToolRegistry(),
-        builtin_assembly=install_goal,
+        tool_registry=governance.registry()
+        if governance is not None
+        else ToolRegistry(),
+        builtin_assembly=None if governance is not None else install_goal,
+        **(
+            {
+                "subagent_registry_factory": governance.registry,
+                "subagent_before_spawn": governance.before_spawn,
+            }
+            if governance is not None
+            else {}
+        ),
         provider=provider,
     )
     owner = loop
+    if governance is not None:
+        # Retain native classification, without Goal tools or auto-resume policy.
+        from nanobot.goal.command import register_goal_command
+
+        register_goal_command(loop.commands)
+        governance.bind_commands(loop.commands.command_name)
     return Nanobot(loop, config=settings)
 
 
@@ -129,6 +147,7 @@ class ConfiguredNanobotRuntime:
     async def adapter(self, run, trace=None, *, controller=None):
         controller = controller or self._new_controller(run)
         ready = False
+        governance = None
         try:
             if controller:
                 controller.queue()
@@ -140,6 +159,10 @@ class ConfiguredNanobotRuntime:
                     controller.start()
                 # A binding encloses only construction, never the yield below.
                 with controller.activate() if controller else nullcontext():
+                    if controller:
+                        from app.harness.governance import ToolGovernance
+
+                        governance = ToolGovernance(controller)
                     # Identifiers are server-selected database UUIDs.
                     instance = (
                         self.data_dir / "runtimes" / config.tenant_id / config.agent_id
@@ -159,6 +182,7 @@ class ConfiguredNanobotRuntime:
                             path,
                             resource_stack=assembly,
                             **({"trace": trace} if trace else {}),
+                            **({"governance": governance} if governance else {}),
                         )
                         # Nanobot now owns the complete loop/provider assembly.
                         assembly.pop_all()
@@ -187,6 +211,7 @@ class ConfiguredNanobotRuntime:
                         | ({key} if key else set()),
                         trace=trace,
                         controller=controller,
+                        governance=governance,
                     )
                     ready = True
                     yield adapter

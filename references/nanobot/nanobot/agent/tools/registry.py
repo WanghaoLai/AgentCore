@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable, Collection
 from typing import TYPE_CHECKING, Any, cast
 
 from nanobot.agent.tools.base import Tool, ToolResult
@@ -26,6 +27,13 @@ def is_tool_error_result(result: Any) -> bool:
     return isinstance(result, ToolResult) and result.is_error
 
 
+class ToolExecutionAborted(RuntimeError):
+    """Execution control must propagate instead of becoming a model-visible error."""
+
+
+ExecutionInterceptor = Callable[[Tool, dict[str, Any], str | None], Awaitable[Any]]
+
+
 class ToolRegistry:
     """
     Registry for agent tools.
@@ -33,7 +41,8 @@ class ToolRegistry:
     Allows dynamic registration and execution of tools.
     """
 
-    def __init__(self):
+    def __init__(self, *, execution_interceptor: ExecutionInterceptor | None = None):
+        self._execution_interceptor = execution_interceptor
         self._tools: dict[str, Tool] = {}
         self._cached_definitions: list[dict[str, Any]] | None = None
 
@@ -194,6 +203,24 @@ class ToolRegistry:
             return arguments_payload
         return cls._coerce_argument_value(arguments_payload.get("arguments"))
 
+    def restricted(self, disabled_names: Collection[str]) -> ToolRegistry:
+        """Copy visibility while retaining native objects and execution control."""
+        registry = ToolRegistry(execution_interceptor=self._execution_interceptor)
+        for name, tool in self._tools.items():
+            if name not in disabled_names:
+                registry.register(tool)
+        return registry
+
+    async def execute_prepared(
+        self, tool: Tool, params: dict[str, Any], *, call_id: str | None = None,
+    ) -> Any:
+        """Execute an already validated call through the same control boundary."""
+        if self.get(tool.name) is not tool:
+            raise ToolExecutionAborted("Prepared tool is no longer registered")
+        if self._execution_interceptor is not None:
+            return await self._execution_interceptor(tool, params, call_id)
+        return await tool.execute(**params)
+
     async def execute(self, name: str, params: Any) -> Any:
         """Execute a tool by name with given parameters."""
         tool, params, error = self.prepare_call(name, params)
@@ -202,13 +229,15 @@ class ToolRegistry:
 
         try:
             assert tool is not None  # guarded by prepare_call()
-            result = await tool.execute(**params)
+            result = await self.execute_prepared(tool, params)
             if is_tool_error_result(result):
                 return ToolResult.error(
                     with_tool_error_hint(str(result)),
                     error_code=result.error_code if isinstance(result, ToolResult) else None,
                 )
             return result
+        except ToolExecutionAborted:
+            raise
         except Exception as e:
             return ToolResult.error(with_tool_error_hint(f"Error executing {name}: {str(e)}"))
 
