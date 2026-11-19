@@ -33,6 +33,24 @@ http.interceptors.response.use(
   (error) => {
     if (axios.isAxiosError(error) && error.response?.status === 401)
       unauthorized();
+    const messages: Record<string, string> = {
+      credential_rejected: "服务商拒绝了 API Key，请检查密钥、地域或权限。",
+      model_not_found: "服务商不支持此接口或模型不存在。",
+      provider_rate_limited: "服务商请求受限，请稍后重试。",
+      provider_unavailable: "服务商暂不可用，请检查服务地址或稍后重试。",
+      api_key_required: "请先填写 API Key。",
+      credential_unavailable:
+        "已保存的密钥无法解密，请恢复平台加密密钥或更换 API Key。",
+      credential_endpoint_changed:
+        "服务商或地址已改变，请重新输入对应的 API Key。",
+      shared_config_private_key:
+        "旧共享配置请保持环境变量凭据，个人 API Key 请新增配置。",
+    };
+    const code = axios.isAxiosError(error)
+      ? error.response?.data?.detail?.code
+      : undefined;
+    if (typeof code === "string" && Object.hasOwn(messages, code))
+      return Promise.reject(new Error(messages[code]));
     // Never surface backend error bodies, tracebacks or credential-bearing details.
     return Promise.reject(
       new Error(

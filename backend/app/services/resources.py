@@ -3,10 +3,10 @@
 from datetime import datetime, timezone
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
-from app.db.schema import ChatSession, Message, Tenant, User
+from app.db.schema import Agent, ChatSession, Message, ModelConfig, Tenant, User
 
 
 def now():
@@ -44,10 +44,29 @@ async def commit(db):
         raise HTTPException(409, "Conflicting name or referenced resource") from None
 
 
+def owned_scope(model, identity):
+    return or_(model.owner_user_id.is_(None), model.owner_user_id == identity.user_id)
+
+
+def can_manage(row, identity):
+    return (
+        row.owner_user_id == identity.user_id and identity.role != "viewer"
+        if row.owner_user_id
+        else identity.role in {"owner", "admin"}
+    )
+
+
+def require_resource_manager(row, identity):
+    if not can_manage(row, identity) or identity.role == "viewer":
+        raise HTTPException(403, "Management permission required")
+
+
 async def resource(db, model, resource_id, identity, *, lock=False):
     query = select(model).where(
         model.id == str(resource_id), model.tenant_id == identity.tenant_id
     )
+    if model in (Agent, ModelConfig):
+        query = query.where(owned_scope(model, identity))
     if model is ChatSession:
         query = query.where(ChatSession.user_id == identity.user_id)
     if lock:
@@ -58,18 +77,29 @@ async def resource(db, model, resource_id, identity, *, lock=False):
     return row
 
 
-def model_view(row):
-    return fields(
-        row,
-        "id name provider model base_url credential_ref temperature max_tokens is_enabled updated_at",
-    )
+def model_view(row, identity, key_hint=None):
+    return {
+        **fields(
+            row,
+            "id name provider model base_url credential_ref temperature max_tokens is_enabled updated_at owner_user_id",
+        ),
+        "has_api_key": bool(row.credential_id or row.credential_ref),
+        "key_hint": key_hint,
+        "credential_source": "saved"
+        if row.credential_id
+        else "env"
+        if row.credential_ref
+        else "none",
+        "can_manage": can_manage(row, identity),
+    }
 
 
 def agent_view(row, identity):
     result = fields(
         row, "id name description category icon model_config_id is_enabled updated_at"
     )
-    if identity.role in {"owner", "admin"}:
+    result.update(owner_user_id=row.owner_user_id, can_manage=can_manage(row, identity))
+    if can_manage(row, identity):
         result["system_prompt"] = row.system_prompt or ""
     return result
 

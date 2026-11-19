@@ -1,5 +1,8 @@
 # AgentCore Vue 前端
 
+当前模型配置已支持页面录入个人 API Key、加密存储和模型发现，新增 0003 迁移；具体字段和权限以 [模型配置文档](model-configuration.md) 为准。
+
+
 安装、初始化管理员与完整验收参见 [Phase 1 文档](phase1.md)。
 
 前端采用 Vue 3、Vite、TypeScript、Element Plus、Pinia、Vue Router 和 Axios。工作台复用已有 POST SSE Fetch 客户端；页面样式参考提供的原型，采用浅灰侧栏、蓝紫主色、卡片式配置和工具执行时间线。

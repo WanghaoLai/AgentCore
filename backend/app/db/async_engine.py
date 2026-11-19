@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.db.settings import DatabaseSettings
 
-SCHEMA_REVISION = "0002_frontend_fields"
+SCHEMA_REVISION = "0003_model_credentials"
 
 
 def create_engine(settings: DatabaseSettings):

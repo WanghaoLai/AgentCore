@@ -6,14 +6,16 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.api.models import router as model_router
 from app.api.platform import router as platform_router
 from app.api.streaming import ChatStreamingResponse, event_stream
 from app.db.async_engine import verify_connection
 from app.db.lifecycle import database_lifespan
 from app.runtime.configured import ConfiguredNanobotRuntime
 from app.services.chat import ChatRun, prepare_chat, recover_interrupted
+from app.services.credentials import CredentialVault
 from app.settings import Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +32,7 @@ async def lifespan(app: FastAPI):
     settings = Settings()
     app.state.settings = settings
     app.state.signing_key = settings.signing_key()
+    app.state.credential_vault = CredentialVault(settings)
     set_home_path(settings.data_dir / "nanobot")
     async with database_lifespan(app) as database_secrets:
         if app.state.db_sessions is not None:
@@ -49,6 +52,7 @@ app = FastAPI(
 
 
 app.include_router(platform_router)
+app.include_router(model_router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -66,6 +70,13 @@ async def invalid_request(_request, exception):
                 for error in exception.errors()
             ]
         },
+    )
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error(_request, _exception):
+    return JSONResponse(
+        status_code=409, content={"detail": "Conflicting name or referenced resource"}
     )
 
 

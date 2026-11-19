@@ -18,6 +18,9 @@ export const useAuthStore = defineStore("auth", () => {
     /* Private browsing may disable storage. */
   }
   const authenticated = computed(() => user.value !== null);
+  const canConfigure = computed(
+    () => !!user.value && user.value.role !== "viewer",
+  );
   const canManage = computed(
     () => user.value?.role === "owner" || user.value?.role === "admin",
   );
@@ -87,6 +90,7 @@ export const useAuthStore = defineStore("auth", () => {
     mode,
     authenticated,
     canManage,
+    canConfigure,
     login,
     restore,
     enterDemo,

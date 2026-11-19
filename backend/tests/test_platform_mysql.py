@@ -54,7 +54,7 @@ def mysql_name():
             command.upgrade(config, "head")
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0002_frontend_fields"
+                == "0003_model_credentials"
             )
             assert connection.scalar(text("SELECT COUNT(*) FROM roles")) == 4
             assert "starred" in {
@@ -110,6 +110,11 @@ def platform(mysql_name, monkeypatch, tmp_path):
         settings = Settings(data_dir=tmp_path)
         monkeypatch.setitem(main.app.state._state, "db_sessions", factory)
         monkeypatch.setitem(main.app.state._state, "settings", settings)
+        from app.services.credentials import CredentialVault
+
+        monkeypatch.setitem(
+            main.app.state._state, "credential_vault", CredentialVault(settings)
+        )
         monkeypatch.setitem(main.app.state._state, "signing_key", "test-key-" * 8)
         monkeypatch.setitem(main.app.state._state, "runtime", runtime or Runtime())
         monkeypatch.setenv("TEST_MODEL_API_KEY", "credential-known")
@@ -407,8 +412,14 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
         provider = FastAPI()
         requests = []
 
+        @provider.get("/v1/models")
+        async def available_models(request: Request):
+            assert request.headers.get("Authorization") == "Bearer credential-known"
+            return {"data": [{"id": "controlled-model", "internal": "must-not-escape"}]}
+
         @provider.post("/v1/chat/completions")
         async def complete(request: Request):
+            assert request.headers.get("authorization") == "Bearer credential-known"
             payload = await request.json()
             requests.append(payload)
             if payload.get("stream"):
@@ -499,9 +510,13 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                     {
                         **MODEL,
                         "provider": "OpenAI Compatible",
+                        "credential_ref": None,
+                        "api_key": "credential-known",
                         "base_url": f"http://127.0.0.1:{port}/v1",
                     },
                 )
+                # A page-supplied credential must not be resolved from or written into global env.
+                os.environ["TEST_MODEL_API_KEY"] = "different-unused-env-value"
                 response = await client.post(
                     "/api/v1/chat/stream",
                     headers=owner,
@@ -539,6 +554,11 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                 assert "第一轮" in str(requests[-1]["messages"])
                 assert "第二轮" in str(requests[-1]["messages"])
                 assert not runtime._lock.locked()
+                assert os.environ["TEST_MODEL_API_KEY"] == "different-unused-env-value"
+                assert not list(tmp_path.rglob("config.json"))
+                assert not list(tmp_path.rglob("config.json")), (
+                    "SDK credentials must not be written to config files"
+                )
                 if os.environ.get("AGENTCORE_BROWSER_TEST") == "1":
                     ui_socket = socket.socket()
                     ui_socket.bind(("127.0.0.1", 0))

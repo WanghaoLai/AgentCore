@@ -1,7 +1,6 @@
 """Project-owned configuration, native SDK execution and native session persistence."""
 
 import asyncio
-import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,17 +12,25 @@ from app.runtime.privacy import credential_values
 from app.runtime.types import RunEvent, RuntimeConfig
 
 
-def safe_config(config: RuntimeConfig) -> dict:
-    key = ""
+def resolved_key(config: RuntimeConfig) -> str:
+    if config.api_key is not None:
+        key = config.api_key.get_secret_value().strip()
+        if key:
+            return key
     if config.credential_ref:
         if not config.credential_ref.startswith("env:"):
             raise ValueError("Only environment credential references are supported")
-        name = config.credential_ref.removeprefix("env:")
-        if not os.environ.get(name):
-            raise ValueError("Model credential is not configured")
-        key = "${" + name + "}"
-    elif config.provider != "ollama":
-        raise ValueError("Model credential reference is required")
+        key = os.environ.get(config.credential_ref.removeprefix("env:"), "")
+        if key:
+            return key
+    if config.provider != "ollama":
+        raise ValueError("Model credential is not configured")
+    return ""
+
+
+def _sdk_config_data(config: RuntimeConfig) -> dict:
+    # This dictionary is private, in-memory SDK input. Never serialize or return it.
+    key = resolved_key(config)
     return {
         "agents": {
             "defaults": {
@@ -49,6 +56,38 @@ def safe_config(config: RuntimeConfig) -> dict:
     }
 
 
+def sdk_config(config: RuntimeConfig, *, workspace=None, source=None):
+    from loguru import logger
+    from nanobot.config.schema import Config
+
+    logger.disable("nanobot")
+    result = Config.model_validate(_sdk_config_data(config))
+    if workspace is not None:
+        result.agents.defaults.workspace = str(workspace)
+    if source is not None:
+        # Bind native storage paths without writing a configuration file.
+        result.bind_source_path(source)
+    return result
+
+
+def build_bot(config, workspace, source):
+    from nanobot import Nanobot
+    from nanobot.agent.hooks import create_file_edit_activity_hook
+    from nanobot.agent.loop import AgentLoop
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.goal.assembly import install_goal
+
+    settings = sdk_config(config, workspace=workspace, source=source)
+    # Same native assembly as Nanobot.from_config; file/image/MCP are disabled above.
+    loop = AgentLoop.from_config(
+        settings,
+        hook_factories=[create_file_edit_activity_hook],
+        tool_registry=ToolRegistry(),
+        builtin_assembly=install_goal,
+    )
+    return Nanobot(loop, config=settings)
+
+
 class ConfiguredNanobotRuntime:
     """One worker, one admitted native run. No unbounded bot cache or global config inheritance."""
 
@@ -63,8 +102,6 @@ class ConfiguredNanobotRuntime:
 
     @asynccontextmanager
     async def adapter(self, run):
-        from nanobot import Nanobot
-
         if run.config is None:
             raise ValueError("Agent configuration is required")
         config = run.config
@@ -74,18 +111,13 @@ class ConfiguredNanobotRuntime:
             workspace = instance / "workspace"
             workspace.mkdir(parents=True, exist_ok=True)
             path = instance / "config.json"
-            path.write_text(json.dumps(safe_config(config)), encoding="utf-8")
-            path.chmod(0o600)
-            # SOUL.md is the SDK's supported system-prompt bootstrap file.
-            # Do not invent a system_prompt keyword or mutate SDK private fields.
+            # Retire old generated files; only public model parameters can be present there.
+            # SDK storage still uses the same bound path and workspace namespace.
+            path.unlink(missing_ok=True)
             (workspace / "SOUL.md").write_text(config.system_prompt, encoding="utf-8")
-            bot = Nanobot.from_config(config_path=path, workspace=workspace)
+            bot = build_bot(config, workspace, path)
             try:
-                key = (
-                    os.environ.get(config.credential_ref.removeprefix("env:"), "")
-                    if config.credential_ref
-                    else ""
-                )
+                key = resolved_key(config)
                 yield NanobotRuntimeAdapter(
                     bot,
                     secrets=self.secrets

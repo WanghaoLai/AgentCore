@@ -3,6 +3,8 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
+from pydantic import SecretStr
+
 
 @dataclass(frozen=True)
 class RuntimeConfig:
@@ -15,6 +17,7 @@ class RuntimeConfig:
     temperature: float = 0.7
     max_tokens: int = 8192
     system_prompt: str = ""
+    api_key: SecretStr | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass

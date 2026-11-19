@@ -9,9 +9,10 @@ from sqlalchemy import update
 from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
 from app.db.schema import Agent, ChatSession, Message, ModelConfig
-from app.runtime.configured import safe_config
+from app.runtime.configured import resolved_key
 from app.runtime.privacy import TextRedactor, credential_values
 from app.runtime.types import RunEvent, RunRequest, RuntimeConfig
+from app.services.credentials import model_secret
 from app.services.resources import commit, now, require_idle, resource
 
 
@@ -146,9 +147,10 @@ async def prepare_chat(
         float(model.temperature) if model.temperature is not None else 0.7,
         model.max_tokens or 8192,
         agent.system_prompt or "",
+        api_key=await model_secret(db, model, identity, request),
     )
     try:
-        safe_config(config)
+        resolved_key(config)
     except ValueError:
         raise HTTPException(409, "Model credentials need local configuration") from None
     await require_idle(db, session)
@@ -158,10 +160,9 @@ async def prepare_chat(
     redactor = TextRedactor(
         request.app.state.runtime.secrets | credential_values(dict(os.environ))
     )
-    if config.credential_ref:
-        key = os.environ.get(config.credential_ref.removeprefix("env:"))
-        if key:
-            redactor.secrets.add(key)
+    key = resolved_key(config)
+    if key:
+        redactor.secrets.add(key)
     visible = redactor.redact(payload.message)
     db.add_all(
         [

@@ -28,6 +28,7 @@ def test_business_schema_has_exactly_the_requested_tables():
         "sessions",
         "messages",
         "model_configs",
+        "model_credentials",
     }
     assert len(ALL_TABLES) == 9
     assert VERSION == "0001_initial"

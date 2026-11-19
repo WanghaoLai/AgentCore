@@ -111,11 +111,51 @@ class Membership(Timestamps, Base):
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
 
 
+class ModelCredential(Identity, Timestamps, Base):
+    __tablename__ = "model_credentials"
+    __table_args__ = args(
+        UniqueConstraint(
+            "tenant_id", "owner_user_id", "id", name="uq_credentials_owner_id"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_credentials_membership",
+            ondelete="RESTRICT",
+        ),
+    )
+    tenant_id: Mapped[str] = mapped_column(ID)
+    owner_user_id: Mapped[str] = mapped_column(ID)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    key_version: Mapped[str] = mapped_column(String(16), server_default=text("'v1'"))
+    key_hint: Mapped[str] = mapped_column(String(16))
+
+
 class ModelConfig(Identity, Timestamps, Base):
     __tablename__ = "model_configs"
     __table_args__ = args(
         UniqueConstraint("tenant_id", "id", name="uq_model_configs_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_model_configs_tenant_name"),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_models_owner",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id", "credential_id"],
+            [
+                "model_credentials.tenant_id",
+                "model_credentials.owner_user_id",
+                "model_credentials.id",
+            ],
+            name="fk_models_credential",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "credential_id IS NULL OR (owner_user_id IS NOT NULL AND credential_ref IS NULL)",
+            name="ck_models_credential_owner",
+        ),
         CheckConstraint(
             "temperature IS NULL OR temperature BETWEEN 0 AND 2",
             name="ck_model_configs_temperature",
@@ -138,6 +178,8 @@ class ModelConfig(Identity, Timestamps, Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     provider: Mapped[str] = mapped_column(String(64))
+    owner_user_id: Mapped[str | None] = mapped_column(ID)
+    credential_id: Mapped[str | None] = mapped_column(ID)
     model: Mapped[str] = mapped_column(String(255))
     base_url: Mapped[str | None] = mapped_column(String(2048))
     credential_ref: Mapped[str | None] = mapped_column(
@@ -155,6 +197,12 @@ class Agent(Identity, Timestamps, Base):
         UniqueConstraint("tenant_id", "id", name="uq_agents_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_agents_tenant_name"),
         ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_agents_owner",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
             ["tenant_id", "model_config_id"],
             ["model_configs.tenant_id", "model_configs.id"],
             name="fk_agents_model_config",
@@ -171,6 +219,7 @@ class Agent(Identity, Timestamps, Base):
     category: Mapped[str] = mapped_column(String(64), server_default=text("'通用助手'"))
     icon: Mapped[str] = mapped_column(String(16), server_default=text("'general'"))
     runtime: Mapped[str] = mapped_column(String(32), server_default=text("'nanobot'"))
+    owner_user_id: Mapped[str | None] = mapped_column(ID)
     model_config_id: Mapped[str | None] = mapped_column(ID)
     system_prompt: Mapped[str | None] = mapped_column(
         Text, comment="Internal configuration; never expose as a chat message"

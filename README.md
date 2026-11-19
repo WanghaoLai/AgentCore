@@ -13,6 +13,7 @@
 访问 `http://127.0.0.1:5173/app/`。在启动终端按 Ctrl+C，或另开终端执行 `./stop.sh`，即可停止前后端。macOS 也可双击 `start.command` / `stop.command`。端口、热重载和日志说明见 [启动脚本](docs/development.md)。
 
 - [安装、初始化管理员与 Phase 1 验收](docs/phase1.md)
+- [页面配置个人 API Key 与模型](docs/model-configuration.md)
 - [前端开发](docs/frontend.md)
 - [数据库设计](docs/database.md)
 - [SSE 协议](docs/streaming.md)

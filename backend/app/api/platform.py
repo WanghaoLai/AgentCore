@@ -11,7 +11,6 @@ from app.api.contracts import (
     AgentInput,
     LoginInput,
     MembershipUpdate,
-    ModelInput,
     PasswordInput,
     ProfileInput,
     SessionInput,
@@ -42,9 +41,10 @@ from app.services.resources import (
     agent_view,
     commit,
     fields,
-    model_view,
     now,
+    owned_scope,
     require_idle,
+    require_resource_manager,
     resource,
     session_view,
     user_view,
@@ -212,61 +212,12 @@ async def update_membership(
     return fields(row, "user_id tenant_id role_code status")
 
 
-@router.get("/model-configs")
-async def models(identity: CurrentUser, db: DB):
-    rows = (
-        await db.scalars(
-            select(ModelConfig)
-            .where(ModelConfig.tenant_id == identity.tenant_id)
-            .order_by(ModelConfig.created_at)
-        )
-    ).all()
-    return [model_view(row) for row in rows]
-
-
-async def save_model(payload, identity, db, resource_id=None):
-    require_manager(identity)
-    if payload.provider == "custom" and not payload.base_url:
-        raise HTTPException(422, "Custom providers require base_url")
-    row = (
-        await resource(db, ModelConfig, resource_id, identity)
-        if resource_id
-        else ModelConfig(tenant_id=identity.tenant_id)
-    )
-    for key, value in payload.model_dump().items():
-        setattr(row, key, value)
-    row.updated_at = now()
-    db.add(row)
-    await commit(db)
-    return model_view(row)
-
-
-@router.post("/model-configs", status_code=201)
-async def create_model(payload: ModelInput, identity: CurrentUser, db: DB):
-    return await save_model(payload, identity, db)
-
-
-@router.patch("/model-configs/{resource_id}")
-async def update_model(
-    resource_id: UUID, payload: ModelInput, identity: CurrentUser, db: DB
-):
-    return await save_model(payload, identity, db, resource_id)
-
-
-@router.delete("/model-configs/{resource_id}", status_code=204)
-async def delete_model(resource_id: UUID, identity: CurrentUser, db: DB):
-    require_manager(identity)
-    await db.delete(await resource(db, ModelConfig, resource_id, identity))
-    await commit(db)
-    return Response(status_code=204)
-
-
 @router.get("/agents")
 async def agents(identity: CurrentUser, db: DB):
     rows = (
         await db.scalars(
             select(Agent)
-            .where(Agent.tenant_id == identity.tenant_id)
+            .where(Agent.tenant_id == identity.tenant_id, owned_scope(Agent, identity))
             .order_by(Agent.created_at)
         )
     ).all()
@@ -274,14 +225,27 @@ async def agents(identity: CurrentUser, db: DB):
 
 
 async def save_agent(payload, identity, db, resource_id=None):
-    require_manager(identity)
-    if payload.model_config_id:
+    require_write(identity)
+    model = (
         await resource(db, ModelConfig, payload.model_config_id, identity)
+        if payload.model_config_id
+        else None
+    )
     row = (
         await resource(db, Agent, resource_id, identity)
         if resource_id
-        else Agent(tenant_id=identity.tenant_id)
+        else Agent(tenant_id=identity.tenant_id, owner_user_id=identity.user_id)
     )
+    require_resource_manager(row, identity)
+    if (
+        row.owner_user_id is None
+        and model is not None
+        and model.owner_user_id is not None
+    ):
+        raise HTTPException(
+            409,
+            "Shared Agents cannot use a private credential; create a personal Agent",
+        )
     for key, value in payload.model_dump().items():
         setattr(row, key, str(value) if isinstance(value, UUID) else value)
     row.updated_at = now()
@@ -304,8 +268,10 @@ async def update_agent(
 
 @router.delete("/agents/{resource_id}", status_code=204)
 async def delete_agent(resource_id: UUID, identity: CurrentUser, db: DB):
-    require_manager(identity)
-    await db.delete(await resource(db, Agent, resource_id, identity))
+    require_write(identity)
+    row = await resource(db, Agent, resource_id, identity)
+    require_resource_manager(row, identity)
+    await db.delete(row)
     await commit(db)
     return Response(status_code=204)
 

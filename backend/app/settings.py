@@ -15,6 +15,7 @@ class Settings(BaseSettings):
         hide_input_in_errors=True,
     )
     auth_secret: SecretStr = SecretStr("")
+    credential_encryption_key: SecretStr = SecretStr("")
     auth_token_minutes: int = Field(default=60, ge=1, le=1440)
     data_dir: Path = ROOT / ".local"
 

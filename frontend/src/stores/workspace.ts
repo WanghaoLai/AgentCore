@@ -8,6 +8,7 @@ import { newId, now } from "@/utils/format";
 import type {
   Agent,
   ModelConfig,
+  ModelWrite,
   ChatSession,
   ChatMessage,
   ActivityItem,
@@ -251,7 +252,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     input = { ...input, name: input.name.trim() };
     if (!input.name || input.name.length > 100)
       throw new Error("Agent 名称需为 1–100 个字符。");
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (
       input.modelConfigId &&
       !models.value.some(
@@ -280,17 +281,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   async function removeAgent(id: string) {
     const operationGeneration = generation;
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (sessions.value.some((s) => s.agentId === id))
       throw new Error("该 Agent 已有关联会话，可先禁用以保留历史。");
     if (auth.mode === "api") await agentApi.remove(id);
     ensureCurrent(operationGeneration);
     agents.value = agents.value.filter((a) => a.id !== id);
   }
-  async function saveModel(
-    input: Omit<ModelConfig, "id" | "updatedAt">,
-    id?: string,
-  ) {
+  async function saveModel(input: ModelWrite, id?: string) {
     const operationGeneration = generation;
     input = { ...input, name: input.name.trim(), model: input.model.trim() };
     if (
@@ -310,7 +308,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       input.maxTokens > 1000000
     )
       throw new Error("模型参数超出有效范围。");
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (
       models.value.some(
         (m) =>
@@ -335,10 +333,13 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       )
         throw new Error("服务地址仅支持不含凭据和查询参数的 HTTP(S) 地址。");
     }
+    if (auth.mode === "demo" && input.apiKey?.trim())
+      throw new Error("演示空间不接收真实 API Key，请登录后使用接口模式。");
+    const { apiKey: _key, clearApiKey: _clear, ...publicInput } = input;
     const model =
       auth.mode === "api"
         ? await modelApi.save(input, id)
-        : { ...input, id: id || newId(), updatedAt: now() };
+        : { ...publicInput, id: id || newId(), updatedAt: now() };
     ensureCurrent(operationGeneration);
     const index = models.value.findIndex((m) => m.id === model.id);
     if (index < 0) models.value.unshift(model);
@@ -347,7 +348,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   async function removeModel(id: string) {
     const operationGeneration = generation;
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (agents.value.some((a) => a.modelConfigId === id))
       throw new Error("该模型仍被 Agent 使用，请先调整关联配置。");
     if (auth.mode === "api") await modelApi.remove(id);

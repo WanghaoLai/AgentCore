@@ -34,12 +34,12 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 ## 首次使用
 
-1. 登录后，在“模型配置”中添加模型。支持 OpenAI、Anthropic、DeepSeek、Qwen/dashscope、OpenRouter、Ollama 和 OpenAI Compatible/custom。
-2. 凭据填写 `env:OPENAI_API_KEY` 等环境变量引用。Phase 1 尚未接入外部 secret 服务，`secret:` 引用会被拒绝。custom 必须提供服务地址；本地 Ollama 可以不提供凭据。修改环境变量后重启后端。
-3. 创建 Agent 并关联模型，保存提示词；新建会话后发送消息。
-4. 刷新页面可通过 HttpOnly Cookie 恢复登录，再从 MySQL 读取会话与可见消息。访问令牌不写入 localStorage/sessionStorage。
+1. 真实登录后进入“模型配置”，选择服务商并直接填写自己的 API Key。默认地址自动填充，获取模型后选择或手动输入模型 ID；测试连接可能消耗少量额度。
+2. 保存后创建个人 Agent 并关联模型，再创建会话发送消息。成员也可创建自己的配置，viewer 只读。
+3. 密钥加密保存在后端，编辑时留空保持、输入新值替换；完整密钥不回显。普通用户不需要修改 `.env`。
+4. 旧的环境变量配置继续兼容；新私有配置与旧共享配置的权限分开处理。
 
-管理员可通过 OpenAPI 的 `/api/v1/users` 创建 member/viewer/admin 用户；创建 admin 需要 owner。当前没有用户管理页面、密码邮件或公开注册功能。
+具体步骤、加密主密钥备份及接口见 [模型配置文档](model-configuration.md)。管理员的用户/成员管理接口保持原有权限。
 
 ## 模块与职责
 
@@ -54,7 +54,7 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 SDK 没有 `system_prompt` 构造参数。本实现把 Agent 提示词写入 SDK 支持的 `SOUL.md` 引导文件；模型、服务商、温度和 token 上限通过其真实配置字段传入。`top_p` 当前不在本 SDK 的生成参数中，平台接口不接收此参数。
 
-每个 Agent 的运行数据位于 `.local/runtimes/<tenant UUID>/<agent UUID>/`。`config.json` 只保存 `${ENV_NAME}` 引用；工作目录是其中的 `workspace/`，会话保存在工作目录之外，符合 SDK 约束。平台串行执行原生运行并在退出时等待 SDK handle 和 bot 清理。
+每个 Agent 的运行数据位于 `.local/runtimes/<tenant UUID>/<agent UUID>/`。SDK 配置在内存中组装，不写入 `config.json`；工作目录是其中的 `workspace/`，会话保存在工作目录之外，符合 SDK 约束。平台串行执行原生运行并在退出时等待 SDK handle 和 bot 清理。
 
 ## API 与权限
 
@@ -68,7 +68,7 @@ SDK 没有 `system_prompt` 构造参数。本实现把 Agent 提示词写入 SDK
 | GET/POST `/users` | 查看/创建本租户用户 | owner/admin；admin 创建需 owner |
 | PATCH `/memberships/{user_id}` | 成员角色/启用状态 | owner/admin；管理 admin 需 owner；禁止修改本人/owner |
 | GET `/agents`、`/model-configs` | 配置列表 | 当前租户成员 |
-| POST/PATCH/DELETE 配置接口 | 配置管理 | owner/admin |
+| POST/PATCH/DELETE 配置接口 | 配置管理 | owner/admin；个人配置由本人管理 |
 | GET `/sessions`、`/sessions/{id}/messages` | 本人的会话与历史 | 本人 |
 | POST/PATCH/DELETE 会话接口 | 创建、改名、归档、收藏、删除 | owner/admin/member，且归属本人 |
 | POST `/chat`、`/chat/stream` | 真实 Agent 执行 | owner/admin/member，且归属本人 |
@@ -89,6 +89,7 @@ JWT 浏览器 Cookie 为 HttpOnly、SameSite=Strict，HTTPS 时使用 Secure。C
 
 - `0001_initial`：新空库建表，或严格校验已有的 8 张业务表、旧版本表、约束、角色和 checksum 后接入 Alembic。
 - `0002_frontend_fields`：添加 Agent 的 category/icon 与会话 starred。
+- `0003_model_credentials`：个人加密凭据、模型和 Agent 归属。
 - 旧的 `schema_migrations` 和冻结的 `initial_schema.py` 保留作历史基线，不参与后续增量变更。
 - 旧的 `python -m app.db.migrate` 仅用于旧基线初始化/核对。升级后使用 Alembic，不能用旧工具核对新版本。
 

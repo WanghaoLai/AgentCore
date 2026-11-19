@@ -2,7 +2,6 @@
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
-import type { FormInstance, FormRules } from "element-plus";
 import {
   Plus,
   Search,
@@ -12,6 +11,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-vue-next";
+import ModelConfigDialog from "@/components/ModelConfigDialog.vue";
 import PageHeading from "@/components/PageHeading.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useAuthStore } from "@/stores/auth";
@@ -22,10 +22,7 @@ const store = useWorkspaceStore(),
   route = useRoute(),
   router = useRouter();
 const query = ref(""),
-  dialog = ref(false),
-  editing = ref(""),
-  saving = ref(false),
-  formRef = ref<FormInstance>();
+  dialog = ref(false);
 const filtered = computed(() =>
   store.models.filter((m) =>
     `${m.name} ${m.provider} ${m.model}`
@@ -33,105 +30,21 @@ const filtered = computed(() =>
       .includes(query.value.toLowerCase()),
   ),
 );
-const form = ref<Omit<ModelConfig, "id" | "updatedAt">>({
-  name: "",
-  provider: "OpenAI",
-  model: "",
-  baseUrl: "",
-  credentialRef: "",
-  temperature: 0.7,
-  maxTokens: 8192,
-  enabled: true,
-});
-const rules: FormRules = {
-  name: [
-    {
-      required: true,
-      whitespace: true,
-      message: "请输入配置名称",
-      trigger: "blur",
-    },
-  ],
-  provider: [{ required: true, message: "请选择服务商", trigger: "change" }],
-  model: [
-    {
-      required: true,
-      whitespace: true,
-      message: "请输入模型标识",
-      trigger: "blur",
-    },
-  ],
-  credentialRef: [
-    {
-      validator: (_, value, callback) =>
-        !value || /^(env|secret):[A-Za-z0-9_./:-]+$/.test(value)
-          ? callback()
-          : callback(
-              new Error("只填写 env:变量名 或 secret:引用，请勿输入实际密钥"),
-            ),
-      trigger: "blur",
-    },
-  ],
-};
+const editingModel = ref<ModelConfig>();
 function open(model?: ModelConfig) {
-  editing.value = model?.id || "";
-  Object.assign(
-    form.value,
-    model
-      ? {
-          name: model.name,
-          provider: model.provider,
-          model: model.model,
-          baseUrl: model.baseUrl,
-          credentialRef: model.credentialRef,
-          temperature: model.temperature,
-          maxTokens: model.maxTokens,
-          enabled: model.enabled,
-        }
-      : {
-          name: "",
-          provider: "OpenAI",
-          model: "",
-          baseUrl: "https://api.openai.com/v1",
-          credentialRef: "",
-          temperature: 0.7,
-          maxTokens: 8192,
-          enabled: true,
-        },
-  );
+  editingModel.value = model;
   dialog.value = true;
-  setTimeout(() => formRef.value?.clearValidate(), 0);
 }
 watch(
   () => route.query.create,
   (value) => {
-    if (value === "1" && auth.canManage) {
+    if (value === "1" && auth.canConfigure) {
       open();
       void router.replace("/models");
     }
   },
   { immediate: true },
 );
-async function save() {
-  if (!(await formRef.value?.validate().catch(() => false))) return;
-  saving.value = true;
-  try {
-    await store.saveModel(
-      {
-        ...form.value,
-        name: form.value.name.trim(),
-        model: form.value.model.trim(),
-      },
-      editing.value || undefined,
-    );
-    dialog.value = false;
-    ElMessage.success("模型配置已保存");
-  } catch (error) {
-    ElMessage.error((error as Error).message);
-  } finally {
-    saving.value = false;
-  }
-}
 async function toggle(model: ModelConfig) {
   try {
     const { id, updatedAt, ...input } = model;
@@ -157,7 +70,7 @@ async function remove(model: ModelConfig) {
   }
 }
 
-const canManage = computed(() => auth.canManage);
+const canManage = computed(() => auth.canConfigure);
 </script>
 <template>
   <div class="standard-page models-page">
@@ -173,7 +86,7 @@ const canManage = computed(() => auth.canManage);
       <ShieldCheck :size="21" />
       <div>
         <strong>连接能力，守住边界</strong
-        ><span>这里只管理模型参数和凭据引用，不保存或展示实际 API 密钥。</span>
+        ><span>在页面配置自己的 API Key，后端加密保存；完整密钥不会回显。</span>
       </div>
       <span class="subtle-tag">CREDENTIAL SAFE</span>
     </div>
@@ -210,11 +123,16 @@ const canManage = computed(() => auth.canManage);
           ><template #default="{ row }"
             ><code class="model-code">{{ row.model }}</code></template
           ></el-table-column
-        ><el-table-column label="凭据引用" min-width="200"
+        ><el-table-column label="密钥状态" min-width="200"
           ><template #default="{ row }"
             ><span class="credential-cell"
               ><KeyRound :size="13" />{{
-                row.credentialRef || "运行时默认"
+                row.keyHint ||
+                (row.hasApiKey || row.credentialRef
+                  ? "已配置"
+                  : row.provider.toLowerCase() === "ollama"
+                    ? "无需密钥"
+                    : "未配置")
               }}</span
             ></template
           ></el-table-column
@@ -231,7 +149,7 @@ const canManage = computed(() => auth.canManage);
               :model-value="row.enabled"
               size="small"
               :aria-label="`${row.name} 启用状态`"
-              :disabled="!canManage"
+              :disabled="!canManage || row.canManage === false"
               @change="toggle(row)"
             /><span class="table-switch-label">{{
               row.enabled ? "启用" : "禁用"
@@ -250,14 +168,14 @@ const canManage = computed(() => auth.canManage);
                 class="icon-button"
                 :aria-label="`编辑 ${row.name}`"
                 @click="open(row)"
-                :disabled="!canManage"
+                :disabled="!canManage || row.canManage === false"
               >
                 <Pencil :size="16" /></button
               ><button
                 class="icon-button danger-hover"
                 :aria-label="`删除 ${row.name}`"
                 @click="remove(row)"
-                :disabled="!canManage"
+                :disabled="!canManage || row.canManage === false"
               >
                 <Trash2 :size="16" />
               </button></div></template></el-table-column
@@ -281,101 +199,9 @@ const canManage = computed(() => auth.canManage);
       <div class="surface">
         <span class="bottom-card-icon green"><KeyRound :size="22" /></span>
         <h3>让密钥留在服务端</h3>
-        <p>使用环境变量或密钥服务引用，浏览器无需接触你的模型凭据。</p>
+        <p>输入时可切换显隐，保存后仅展示掩码。新配置默认归本人所有。</p>
       </div>
     </div>
-    <el-dialog
-      v-model="dialog"
-      :title="editing ? '编辑模型配置' : '添加模型配置'"
-      width="600px"
-      destroy-on-close
-      ><div class="dialog-subtitle">
-        填写服务商信息与模型参数，凭据由后端安全解析。
-      </div>
-      <el-form
-        ref="formRef"
-        :model="form"
-        :rules="rules"
-        label-position="top"
-        :disabled="!canManage"
-        ><div class="form-two-cols">
-          <el-form-item label="配置名称" prop="name"
-            ><el-input
-              v-model="form.name"
-              placeholder="例如：通用对话模型"
-              maxlength="100" /></el-form-item
-          ><el-form-item label="服务商" prop="provider"
-            ><el-select v-model="form.provider" filterable allow-create
-              ><el-option
-                v-for="provider in [
-                  'OpenAI',
-                  'Anthropic',
-                  'DeepSeek',
-                  'Qwen',
-                  'OpenAI Compatible',
-                ]"
-                :key="provider"
-                :label="provider"
-                :value="provider" /></el-select
-          ></el-form-item>
-        </div>
-        <el-form-item label="模型标识" prop="model"
-          ><el-input
-            v-model="form.model"
-            placeholder="填写服务商提供的模型 ID"
-            maxlength="255" /></el-form-item
-        ><el-form-item label="服务地址"
-          ><el-input
-            v-model="form.baseUrl"
-            placeholder="https://api.example.com/v1"
-            maxlength="2048"
-          /><span class="field-hint"
-            >可留空以使用运行时默认地址；不要在 URL 中添加密钥。</span
-          ></el-form-item
-        ><el-form-item label="凭据引用" prop="credentialRef"
-          ><el-input
-            v-model="form.credentialRef"
-            placeholder="env:MODEL_API_KEY"
-            maxlength="255"
-            ><template #prefix><KeyRound :size="15" /></template></el-input
-          ><span class="field-hint"
-            >仅支持 env:变量名 或 secret:引用，不填写实际密钥。</span
-          ></el-form-item
-        >
-        <div class="form-two-cols">
-          <el-form-item label="Temperature"
-            ><el-input-number
-              v-model="form.temperature"
-              :min="0"
-              :max="2"
-              :step="0.1"
-              :precision="1"
-              controls-position="right" /></el-form-item
-          ><el-form-item label="最大输出 Tokens"
-            ><el-input-number
-              v-model="form.maxTokens"
-              :min="1"
-              :max="1000000"
-              :step="1024"
-              controls-position="right"
-          /></el-form-item>
-        </div>
-        <div class="form-switch-row">
-          <div>
-            <strong>启用模型配置</strong>
-            <p>禁用后，关联 Agent 将暂时无法开始新对话</p>
-          </div>
-          <el-switch v-model="form.enabled" /></div></el-form
-      ><template #footer
-        ><el-button @click="dialog = false">取消</el-button
-        ><el-button
-          type="primary"
-          :loading="saving"
-          :disabled="!canManage"
-          @click="save"
-          >保存配置</el-button
-        ></template
-      ></el-dialog
-    >
+    <ModelConfigDialog v-model="dialog" :model="editingModel" />
   </div>
 </template>

@@ -78,6 +78,10 @@ const icons = [
   { value: "write", icon: Feather, title: "创作" },
 ];
 function open(agent?: Agent) {
+  if (agent?.canManage === false) {
+    ElMessage.error("当前 Agent 为共享只读配置，请新增个人 Agent。");
+    return;
+  }
   editing.value = agent?.id || "";
   Object.assign(
     form,
@@ -107,7 +111,7 @@ function open(agent?: Agent) {
 watch(
   () => route.query.create,
   (value) => {
-    if (value === "1" && auth.canManage) {
+    if (value === "1" && auth.canConfigure) {
       open();
       void router.replace({ path: "/agents" });
     }
@@ -183,7 +187,7 @@ async function action(command: string, agent: Agent) {
       eyebrow="YOUR INTELLIGENT TEAM"
       title="Agent 管理"
       description="为不同的工作，找到合适的智能伙伴。"
-      ><el-button type="primary" :disabled="!auth.canManage" @click="open()"
+      ><el-button type="primary" :disabled="!auth.canConfigure" @click="open()"
         ><Plus :size="16" />创建 Agent</el-button
       ></PageHeading
     >
@@ -239,7 +243,7 @@ async function action(command: string, agent: Agent) {
           <AgentIcon :kind="agent.icon" size="large" /><el-dropdown
             trigger="click"
             @command="(command: string) => action(command, agent)"
-            :disabled="!auth.canManage"
+            :disabled="!auth.canConfigure"
             ><button class="icon-button" :aria-label="`${agent.name} 更多操作`">
               <MoreHorizontal :size="20" /></button
             ><template #dropdown
@@ -271,7 +275,7 @@ async function action(command: string, agent: Agent) {
           <div class="agent-enable">
             <el-switch
               :model-value="agent.enabled"
-              :disabled="!auth.canManage"
+              :disabled="!auth.canConfigure || agent.canManage === false"
               :aria-label="`${agent.name} 启用状态`"
               size="small"
               @change="toggle(agent)"
@@ -290,7 +294,7 @@ async function action(command: string, agent: Agent) {
         >
       </article>
       <button
-        v-if="category === '全部 Agent' && !query && auth.canManage"
+        v-if="category === '全部 Agent' && !query && auth.canConfigure"
         class="add-agent-card"
         @click="open()"
       >
@@ -321,7 +325,7 @@ async function action(command: string, agent: Agent) {
         :model="form"
         :rules="rules"
         label-position="top"
-        :disabled="!auth.canManage"
+        :disabled="!auth.canConfigure"
         ><el-form-item label="助手图标"
           ><div class="icon-choices">
             <button
@@ -389,7 +393,7 @@ async function action(command: string, agent: Agent) {
         ><el-button
           type="primary"
           :loading="saving"
-          :disabled="!auth.canManage"
+          :disabled="!auth.canConfigure"
           @click="save"
           >{{ editing ? "保存配置" : "创建 Agent" }}</el-button
         ></template

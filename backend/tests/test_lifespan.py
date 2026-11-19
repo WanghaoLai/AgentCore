@@ -59,9 +59,12 @@ def test_actual_sdk_config_disables_dangerous_tools_and_applies_prompt(
             assert (
                 "Answer in concise Chinese." in bot._loop.context.build_system_prompt()
             )
-            assert (
-                "private-test-model-key"
-                not in (bot.runtime.workspace.parent / "config.json").read_text()
+            assert "private-test-model-key" not in str(
+                [
+                    file.read_text(errors="ignore")
+                    for file in tmp_path.rglob("*")
+                    if file.is_file()
+                ]
             )
         assert not runtime._lock.locked()
 

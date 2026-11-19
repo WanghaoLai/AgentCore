@@ -6,6 +6,8 @@ import type {
   ModelConfig,
   ChatSession,
   LoginInput,
+  ModelWrite,
+  ModelProvider,
 } from "@/types";
 // Explicit DTO mapping: the API uses snake_case, components use camelCase.
 interface UserDTO {
@@ -24,6 +26,8 @@ interface AgentDTO {
   icon?: Agent["icon"];
   model_config_id: string | null;
   system_prompt?: string;
+  owner_user_id?: string | null;
+  can_manage?: boolean;
   is_enabled: boolean;
   updated_at: string;
 }
@@ -34,6 +38,11 @@ interface ModelDTO {
   model: string;
   base_url?: string;
   credential_ref?: string;
+  has_api_key?: boolean;
+  key_hint?: string;
+  credential_source?: "saved" | "env" | "none";
+  owner_user_id?: string | null;
+  can_manage?: boolean;
   temperature?: number;
   max_tokens?: number;
   is_enabled: boolean;
@@ -64,6 +73,8 @@ export const mapAgent = (a: AgentDTO): Agent => ({
   icon: a.icon || "general",
   modelConfigId: a.model_config_id,
   systemPrompt: a.system_prompt || "",
+  ownerUserId: a.owner_user_id,
+  canManage: a.can_manage,
   enabled: a.is_enabled,
   updatedAt: a.updated_at,
 });
@@ -83,17 +94,25 @@ export const mapModel = (m: ModelDTO): ModelConfig => ({
   model: m.model,
   baseUrl: m.base_url || "",
   credentialRef: m.credential_ref || "",
+  hasApiKey: m.has_api_key,
+  keyHint: m.key_hint || "",
+  credentialSource: m.credential_source,
+  ownerUserId: m.owner_user_id,
+  canManage: m.can_manage,
   temperature: m.temperature ?? 0.7,
   maxTokens: m.max_tokens ?? 8192,
   enabled: m.is_enabled,
   updatedAt: m.updated_at,
 });
-export const modelDTO = (m: Omit<ModelConfig, "id" | "updatedAt">) => ({
+export const modelDTO = (m: ModelWrite) => ({
   name: m.name,
   provider: m.provider,
   model: m.model,
   base_url: m.baseUrl || null,
-  credential_ref: m.credentialRef || null,
+  credential_ref:
+    m.apiKey?.trim() || m.clearApiKey ? null : m.credentialRef || null,
+  ...(m.apiKey?.trim() ? { api_key: m.apiKey.trim() } : {}),
+  ...(m.clearApiKey ? { clear_api_key: true } : {}),
   temperature: m.temperature,
   max_tokens: m.maxTokens,
   is_enabled: m.enabled,
@@ -147,10 +166,35 @@ export const agentApi = {
   },
 };
 export const modelApi = {
+  async providers(signal?: AbortSignal) {
+    return (await http.get<ModelProvider[]>("/model-providers", { signal }))
+      .data;
+  },
+  async discover(m: ModelWrite, id?: string, signal?: AbortSignal) {
+    return (
+      await http.post<{
+        models: { id: string; label: string }[];
+        message: string;
+      }>(
+        id ? `/model-configs/${id}/discover` : "/model-configs/discover",
+        modelDTO(m),
+        { signal, timeout: 20000 },
+      )
+    ).data;
+  },
+  async test(m: ModelWrite, id?: string, signal?: AbortSignal) {
+    return (
+      await http.post<{ ok: boolean; message: string }>(
+        id ? `/model-configs/${id}/test` : "/model-configs/test",
+        modelDTO(m),
+        { signal, timeout: 30000 },
+      )
+    ).data;
+  },
   async list() {
     return (await http.get<ModelDTO[]>("/model-configs")).data.map(mapModel);
   },
-  async save(m: Omit<ModelConfig, "id" | "updatedAt">, id?: string) {
+  async save(m: ModelWrite, id?: string) {
     const { data } = id
       ? await http.patch<ModelDTO>(`/model-configs/${id}`, modelDTO(m))
       : await http.post<ModelDTO>("/model-configs", modelDTO(m));

@@ -26,6 +26,22 @@ try {
   await page.locator('.chat-message.assistant').nth(2).waitFor();
   assert.match(await page.locator('.chat-message.assistant').nth(2).innerText(), /你好 \[REDACTED\]/);
   assert.doesNotMatch(await page.locator('.conversation').innerText(), /credential-known/);
+  // Real model configuration UI: saved secrets never arrive in the form.
+  await page.goto(`${root}/app/models`);
+  await page.getByRole('button', {name:'编辑 测试模型'}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByPlaceholder('已配置，留空保持原密钥；输入新值可更换').waitFor();
+  assert.equal(await dialog.getByPlaceholder('已配置，留空保持原密钥；输入新值可更换').inputValue(), '');
+  await dialog.getByRole('button', {name:'获取模型'}).click();
+  await dialog.getByText('已获取 1 个模型', {exact:false}).waitFor();
+  await dialog.getByRole('button', {name:'测试连接', exact:true}).click();
+  await dialog.getByText('连接成功：所选模型已完成一次生成请求。').waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /credential-known|must-not-escape/);
+  await dialog.getByRole('button', {name:'保存配置'}).click();
+  await dialog.waitFor({state:'hidden'});
+  await page.reload();
+  await page.getByRole('button', {name:'编辑 测试模型'}).waitFor();
+  assert.match(await page.locator('.management-table').innerText(), /••••nown/);
   const cookies = await context.cookies();
   assert.equal(cookies.find(cookie => cookie.name === 'agentcore_access')?.httpOnly, true);
   assert.equal(await page.evaluate(() => localStorage.getItem('access_token')), null);

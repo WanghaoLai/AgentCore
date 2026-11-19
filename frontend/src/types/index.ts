@@ -19,10 +19,26 @@ export interface ModelConfig {
   model: string;
   baseUrl: string;
   credentialRef: string;
+  hasApiKey?: boolean;
+  keyHint?: string;
+  credentialSource?: "saved" | "env" | "none";
+  ownerUserId?: string | null;
+  canManage?: boolean;
   temperature: number;
   maxTokens: number;
   enabled: boolean;
   updatedAt: string;
+}
+export type ModelWrite = Omit<ModelConfig, "id" | "updatedAt"> & {
+  apiKey?: string;
+  clearApiKey?: boolean;
+};
+export interface ModelProvider {
+  id: string;
+  label: string;
+  default_base_url: string;
+  requires_api_key: boolean;
+  endpoints: { label: string; url: string }[];
 }
 export interface Agent {
   id: string;
@@ -30,6 +46,8 @@ export interface Agent {
   description: string;
   category: string;
   icon: "general" | "code" | "write" | "data";
+  ownerUserId?: string | null;
+  canManage?: boolean;
   modelConfigId: string | null;
   systemPrompt: string;
   enabled: boolean;

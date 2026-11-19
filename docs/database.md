@@ -1,5 +1,8 @@
 # MySQL 数据库设计
 
+当前模型配置已支持页面录入个人 API Key、加密存储和模型发现，新增 0003 迁移；具体字段和权限以 [模型配置文档](model-configuration.md) 为准。
+
+
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
 
 ## 连接与迁移

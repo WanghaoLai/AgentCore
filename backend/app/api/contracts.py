@@ -2,7 +2,7 @@ import re
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class Input(BaseModel):
@@ -63,9 +63,21 @@ class ModelInput(Input):
     credential_ref: str | None = Field(
         default=None, pattern=r"^env:[A-Za-z_][A-Za-z0-9_]*$", max_length=255
     )
+    api_key: SecretStr | None = Field(default=None, max_length=4096, repr=False)
+    clear_api_key: bool = False
     temperature: float | None = Field(default=0.7, ge=0, le=2)
     max_tokens: int | None = Field(default=8192, ge=1, le=1000000)
     is_enabled: bool = True
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def private_key(cls, value):
+        if value is None:
+            return None
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not isinstance(raw, str) or any(c in raw for c in ("\r", "\n", "${")):
+            raise ValueError("Invalid API key")
+        return raw.strip() or None
 
     @field_validator("provider")
     @classmethod
@@ -104,6 +116,13 @@ class ModelInput(Input):
                     "Use an HTTP(S) base URL without credentials, query or fragment"
                 )
         return value or None
+
+
+class ModelProbe(ModelInput):
+    # Discovery needs a connection, but doesn't need a selected model/name yet.
+    name: str = "probe"
+    model: str = ""
+    config_id: UUID | None = None
 
 
 class AgentInput(Input):
