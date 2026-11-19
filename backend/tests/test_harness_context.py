@@ -419,6 +419,13 @@ def test_sdk_failure_is_recorded_before_secondary_handle_cleanup_failure(
         assert snapshot.outcome.reason == reason and snapshot.cleanup_failed
         assert runtime_factory.bots[0].closed and not runtime._lock.locked()
         assert current_run_context() is None
+        from app.harness.resources import WorkerUnavailable
+
+        assert runtime._quarantine is runtime_factory.runs[0].resources
+        assert runtime._quarantine._resources
+        with pytest.raises(WorkerUnavailable):
+            await runtime.run(request("blocked-after-handle-failure"))
+        assert len(runtime_factory.bots) == 1
 
     asyncio.run(scenario())
 
@@ -663,12 +670,16 @@ def test_partial_real_sdk_assembly_closes_the_last_successful_owner(stage):
             def __init__(self):
                 self.controller = current_run_controller()
                 self.closed = False
+            def set_llm_call_interceptor(self, interceptor):
+                self.interceptor = interceptor
             async def aclose(self):
                 assert current_run_context() is self.controller.context
                 assert self.controller.snapshot().state == RunState.STOPPING
                 self.closed = True
         class Loop:
             def __init__(self, provider):
+                from nanobot.command.router import CommandRouter
+                self.commands = CommandRouter()
                 self.provider, self.closed = provider, False
             async def aclose(self):
                 self.closed = True

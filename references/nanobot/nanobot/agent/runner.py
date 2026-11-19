@@ -1356,7 +1356,7 @@ class AgentRunner:
                 request_state=request_state,
                 transcript=messages,
             )
-        except ProviderStateCommitError:
+        except (ProviderStateCommitError, ExecutionControlError):
             raise
         except Exception:
             logger.opt(exception=tool_log_content_allowed()).error(

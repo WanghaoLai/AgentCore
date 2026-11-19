@@ -9,7 +9,9 @@ from enum import StrEnum
 from threading import Lock
 from time import monotonic
 
+from app.harness.budget import BudgetLedger, BudgetSnapshot
 from app.harness.context import RunContext
+from app.harness.resources import RunResources
 
 
 class RunState(StrEnum):
@@ -31,6 +33,12 @@ class StopReason(StrEnum):
     STREAM_INCOMPLETE = "stream_incomplete"
     CLEANUP_FAILED = "cleanup_failed"
     POLICY_DENIED = "policy_denied"
+    BUDGET_EXCEEDED = "budget_exceeded"
+    DEADLINE_EXCEEDED = "deadline_exceeded"
+    USAGE_UNAVAILABLE = "usage_unavailable"
+    QUEUE_TIMEOUT = "queue_timeout"
+    CLEANUP_TIMEOUT = "cleanup_timeout"
+    WORKER_UNAVAILABLE = "worker_unavailable"
 
 
 class LifecyclePhase(StrEnum):
@@ -86,6 +94,8 @@ class RunSnapshot:
     outcome: RunOutcome | None
     cleanup_failed: bool
     lifecycle: LifecycleSnapshot
+    budget: BudgetSnapshot
+    stop_reason: StopReason | None
 
 
 # The binding is per Task; the root controller is explicitly shared by child
@@ -116,6 +126,8 @@ class RunController:
     def __init__(self, context: RunContext, *, clock: Callable[[], float] = monotonic):
         self._context = context
         self._clock = clock
+        self.budget = BudgetLedger(context.policy, clock=clock)
+        self.resources = RunResources(self)
         self._lock = Lock()
         self._state = RunState.CREATED
         self._created_at = clock()
@@ -145,6 +157,7 @@ class RunController:
                 raise RuntimeError("Run cannot enter the queue from its current state")
             self._state = RunState.QUEUED
             self._queued_at = self._clock()
+            self.budget.queue(self._queued_at)
 
     def start(self) -> None:
         with self._lock:
@@ -152,6 +165,7 @@ class RunController:
                 raise RuntimeError("Only a queued run can start")
             self._state = RunState.RUNNING
             self._started_at = self._clock()
+            self.budget.start(self._started_at)
 
     def record_result(self, native_stop_reason: str | None) -> None:
         with self._lock:
@@ -166,7 +180,7 @@ class RunController:
         with self._lock:
             if self._outcome is not None:
                 return
-            if reason == StopReason.CLEANUP_FAILED:
+            if reason in {StopReason.CLEANUP_FAILED, StopReason.CLEANUP_TIMEOUT}:
                 self._cleanup_failed = True
             if self._stop_reason is not None:
                 return
@@ -202,6 +216,7 @@ class RunController:
                 state = RunState.FAILED
             self._state = state
             self._finished_at = self._clock()
+            self.budget.close()
             self._outcome = RunOutcome(state, reason, self._native_stop_reason)
             return self._outcome
 
@@ -227,6 +242,8 @@ class RunController:
                     self._lifecycle_sequence - len(self._lifecycle),
                     self._observer_failures,
                 ),
+                self.budget.snapshot(),
+                self._stop_reason,
             )
 
     def observe(self, phase: LifecyclePhase, iteration: int | None = None) -> None:

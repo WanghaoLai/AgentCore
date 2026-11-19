@@ -12,6 +12,15 @@ from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
 from app.runtime.privacy import credential_values
 from app.runtime.types import RunEvent, RuntimeConfig
 
+_BUDGET_STOP_REASONS = {
+    "budget_exceeded",
+    "deadline_exceeded",
+    "usage_unavailable",
+    "queue_timeout",
+    "cleanup_timeout",
+    "worker_unavailable",
+}
+
 
 def resolved_key(config: RuntimeConfig) -> str:
     if config.api_key is not None:
@@ -90,6 +99,8 @@ def build_bot(
             await owner.aclose()
 
         resource_stack.push_async_callback(close_partial_assembly)
+    if governance is not None:
+        provider.set_llm_call_interceptor(governance.model_attempt)
     # OpenAI-compatible providers already use native Langfuse instrumentation.
     # The current Anthropic provider doesn't; use its payload-free native observer.
     if trace is not None and trace.span is not None and config.provider == "anthropic":
@@ -137,11 +148,52 @@ class ConfiguredNanobotRuntime:
         self._lock = asyncio.Lock()
         self.observability = observability
         self.harness = HarnessConfig.model_validate({} if harness is None else harness)
+        self._quarantine = None
 
     def _new_controller(self, request):
         if not self.harness.enabled:
             return None
         return RunController(RunContext.from_request(request, self.harness))
+
+    @asynccontextmanager
+    async def _admission(self, controller):
+        from app.harness.budget import BudgetLimitError
+        from app.harness.resources import WorkerUnavailable
+
+        if controller is None:
+            async with self._lock:
+                if self._quarantine is not None:
+                    raise WorkerUnavailable()
+                yield
+            return
+        try:
+            remaining = controller.budget.queue_remaining()
+            if remaining <= 0:
+                raise TimeoutError
+            async with asyncio.timeout(remaining):
+                await self._lock.acquire()
+        except TimeoutError:
+            controller.record_stop(StopReason.QUEUE_TIMEOUT)
+            raise BudgetLimitError("queue_timeout") from None
+        try:
+            if self._quarantine is not None:
+                controller.record_stop(StopReason.WORKER_UNAVAILABLE)
+                raise WorkerUnavailable()
+            yield
+        finally:
+            self._lock.release()
+
+    async def _close(self, controller, resource, close):
+        if controller is None:
+            await close()
+            return
+        controller.resources.retain(resource)
+        try:
+            await controller.resources.cleanup(close)
+        except BaseException:
+            controller.record_stop(StopReason.CLEANUP_FAILED)
+            self._quarantine = controller.resources
+            raise
 
     @asynccontextmanager
     async def adapter(self, run, trace=None, *, controller=None):
@@ -154,7 +206,7 @@ class ConfiguredNanobotRuntime:
             if run.config is None:
                 raise ValueError("Agent configuration is required")
             config = run.config
-            async with self._lock:
+            async with self._admission(controller):
                 if controller:
                     controller.start()
                 # A binding encloses only construction, never the yield below.
@@ -175,6 +227,7 @@ class ConfiguredNanobotRuntime:
                         config.system_prompt, encoding="utf-8"
                     )
                     assembly = AsyncExitStack()
+                    built = False
                     try:
                         bot = build_bot(
                             config,
@@ -186,6 +239,9 @@ class ConfiguredNanobotRuntime:
                         )
                         # Nanobot now owns the complete loop/provider assembly.
                         assembly.pop_all()
+                        built = True
+                        if controller:
+                            controller.resources.retain(bot)
                     except (asyncio.CancelledError, GeneratorExit):
                         if controller:
                             controller.record_stop(StopReason.CANCELLED)
@@ -197,7 +253,12 @@ class ConfiguredNanobotRuntime:
                     finally:
                         with anyio.CancelScope(shield=True):
                             try:
-                                await assembly.aclose()
+                                if built:
+                                    await assembly.aclose()
+                                else:
+                                    await self._close(
+                                        controller, assembly, assembly.aclose
+                                    )
                             except BaseException:
                                 if controller:
                                     controller.record_stop(StopReason.CLEANUP_FAILED)
@@ -234,9 +295,15 @@ class ConfiguredNanobotRuntime:
                     with controller.activate() if controller else nullcontext():
                         with anyio.CancelScope(shield=True):
                             try:
-                                await bot.aclose()
+                                await self._close(controller, bot, bot.aclose)
+                                if controller:
+                                    if controller.snapshot().cleanup_failed:
+                                        self._quarantine = controller.resources
+                                    else:
+                                        controller.resources.release()
                             except BaseException:
                                 if controller:
+                                    self._quarantine = controller.resources
                                     controller.record_stop(StopReason.CLEANUP_FAILED)
                                 raise
         except (asyncio.CancelledError, GeneratorExit):
@@ -264,8 +331,20 @@ class ConfiguredNanobotRuntime:
             result.run_id = request.run_id
             result.trace_id = trace.trace_id if trace else None
             return result
-        except Exception:
+        except Exception as error:
             status = "failed"
+            if controller:
+                reason = controller.finish().reason.value
+                error_reason = getattr(error, "reason", None)
+                if not isinstance(error_reason, str):
+                    error_reason = None
+                if reason != error_reason and (
+                    reason in _BUDGET_STOP_REASONS
+                    or error_reason in _BUDGET_STOP_REASONS
+                ):
+                    from app.harness.budget import BudgetLimitError
+
+                    raise BudgetLimitError(reason) from None
             raise
         finally:
             if trace:
@@ -319,7 +398,10 @@ class ConfiguredNanobotRuntime:
         finally:
             # Closing at the first public yield never enters adapter().
             if controller:
-                status = controller.finish().state.value
+                outcome = controller.finish()
+                status = outcome.state.value
+                if outcome.reason.value in _BUDGET_STOP_REASONS:
+                    terminal = RunEvent.stopped(request, outcome.reason.value)
             if trace:
                 trace.finish(status, usage)
         yield terminal

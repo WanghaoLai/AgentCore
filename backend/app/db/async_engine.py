@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.db.settings import DatabaseSettings
 
-SCHEMA_REVISION = "0003_model_credentials"
+SCHEMA_REVISION = "0004_harness_stop_reasons"
 
 
 def create_engine(settings: DatabaseSettings):

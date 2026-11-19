@@ -4,7 +4,7 @@ from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 if TYPE_CHECKING:
     from app.runtime.types import RunRequest
@@ -19,6 +19,12 @@ class HarnessConfig(BaseModel):
 
     enabled: bool = False
     denied_tools: tuple[str, ...] = ()
+    max_model_attempts: int = Field(default=40, ge=0, le=10000)
+    max_tool_calls: int = Field(default=100, ge=0, le=10000)
+    max_total_tokens: int | None = Field(default=None, ge=1)
+    queue_timeout_s: float = Field(default=30.0, gt=0, allow_inf_nan=False)
+    execution_timeout_s: float = Field(default=120.0, gt=0, allow_inf_nan=False)
+    cleanup_timeout_s: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
     @field_validator("denied_tools", mode="before")
     @classmethod

@@ -2,11 +2,13 @@
 
 from collections.abc import Callable
 
+from nanobot.agent.execution_policy import ExecutionControlError
 from nanobot.agent.tools.base import ToolResult
 from nanobot.agent.tools.context import current_request_context
 from nanobot.agent.tools.message import MessageTool
 from nanobot.agent.tools.registry import ToolExecutionAborted, ToolRegistry
 
+from app.harness.budget import BudgetLimitError
 from app.harness.controller import (
     RunController,
     RunState,
@@ -20,8 +22,16 @@ class GovernanceUnavailable(ToolExecutionAborted):
     """A required admission check is unavailable; never continue ungoverned."""
 
 
+class BudgetExecutionError(ToolExecutionAborted, ExecutionControlError):
+    def __init__(self, reason: str):
+        super().__init__("Execution stopped by configured limits")
+        self.reason = reason
+
+
 class NativeCommandDenied(ToolExecutionAborted):
     """Native commands are not exposed as platform operations."""
+
+    reason = "command_not_available"
 
 
 class ToolGovernance:
@@ -108,6 +118,81 @@ class ToolGovernance:
             return ToolResult.error(
                 "Tool is not available for this run", error_code="policy_denied"
             )
-        # Keep ordinary native tool errors recoverable. Only admission failures
-        # above become control exceptions; cancellation propagates unchanged.
-        return await tool.execute(**params)
+        try:
+            reservation, _ = self.controller.budget.reserve("tool")
+        except BudgetLimitError as error:
+            self._budget_failure(error)
+        except Exception:  # noqa: BLE001 - Reservation is required execution control.
+            self._budget_failure(BudgetLimitError("execution_failed"))
+        try:
+            return await self.controller.resources.execute(
+                lambda: tool.execute(**params)
+            )
+        except BudgetLimitError as error:
+            self._budget_failure(error)
+        finally:
+            self._settle(reservation)
+
+    def _budget_failure(self, error):
+        try:
+            reason = StopReason(error.reason)
+        except ValueError:
+            reason = StopReason.EXECUTION_FAILED
+        self.controller.record_stop(reason)
+        raise BudgetExecutionError(reason.value) from None
+
+    def _settle(self, reservation, **usage):
+        try:
+            self.controller.budget.settle(reservation, **usage)
+        except Exception:  # noqa: BLE001 - Settlement failure must close admission.
+            self._budget_failure(BudgetLimitError("execution_failed"))
+
+    async def model_attempt(self, provider, kwargs, invoke):
+        try:
+            self._require_run()
+        except ToolExecutionAborted:
+            reason = (
+                self.controller.snapshot().stop_reason or StopReason.EXECUTION_FAILED
+            )
+            raise BudgetExecutionError(reason.value) from None
+        try:
+            input_tokens = None
+            if self.controller.context.policy.max_total_tokens is not None:
+                from nanobot.utils.helpers import estimate_prompt_tokens_chain
+
+                context = kwargs.get("provider_context")
+                if (
+                    context is not None
+                    and context.current_conversation_state is not None
+                ):
+                    raise BudgetLimitError("usage_unavailable")
+                input_tokens, _ = estimate_prompt_tokens_chain(
+                    provider,
+                    kwargs.get("model"),
+                    kwargs["messages"],
+                    kwargs.get("tools"),
+                )
+            reservation, output = self.controller.budget.reserve(
+                "model",
+                input_tokens=input_tokens,
+                max_output=kwargs.get("max_tokens", 0),
+            )
+        except BudgetLimitError as error:
+            self._budget_failure(error)
+        except Exception:  # noqa: BLE001 - Admission failure cannot permit a request.
+            self._budget_failure(BudgetLimitError("execution_failed"))
+        if self.controller.context.policy.max_total_tokens is not None:
+            kwargs["max_tokens"] = output
+        response = None
+        try:
+            response = await self.controller.resources.execute(invoke)
+            return response
+        except BudgetLimitError as error:
+            self._budget_failure(error)
+        finally:
+            usage = response.usage if response is not None else None
+            self._settle(
+                reservation,
+                reported=getattr(usage, "reported_tokens", None),
+                estimated=getattr(usage, "estimated_tokens", None),
+            )

@@ -10,7 +10,7 @@ from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
 from app.db.schema import Agent, ChatSession, Message, ModelConfig
 from app.runtime.configured import resolved_key
-from app.runtime.privacy import TextRedactor, credential_values
+from app.runtime.privacy import TextRedactor, credential_values, public_error_code
 from app.runtime.types import RunEvent, RunRequest, RuntimeConfig
 from app.services.credentials import model_secret
 from app.services.resources import commit, now, require_idle, resource
@@ -25,7 +25,7 @@ class ChatRun:
     content: str = ""
     _finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    async def finish(self, status, *, content=None, usage=None):
+    async def finish(self, status, *, content=None, usage=None, error_code=None):
         async with self._finish_lock:
             if self.terminal:
                 return
@@ -37,7 +37,7 @@ class ChatRun:
                         "finished_at": now(),
                         "updated_at": now(),
                         "error_code": {
-                            "failed": "agent_execution_failed",
+                            "failed": public_error_code(error_code),
                             "cancelled": "client_disconnected",
                         }.get(status),
                     }
@@ -75,8 +75,13 @@ class ChatRun:
             result = await self.runtime.run(self.request)
             await self.finish("completed", content=result.content, usage=result.usage)
             return result
-        except Exception:
-            await self.finish("failed")
+        except Exception as error:
+            await self.finish(
+                "cancelled"
+                if getattr(error, "reason", None) == "cancelled"
+                else "failed",
+                error_code=getattr(error, "reason", None),
+            )
             raise
         finally:
             await self.close()
@@ -94,7 +99,7 @@ class ChatRun:
                         usage=event.data.get("usage"),
                     )
                 elif event.type == "run.failed":
-                    await self.finish("failed")
+                    await self.finish("failed", error_code=event.data.get("code"))
                 yield event
             if not self.terminal:
                 await self.finish("failed")

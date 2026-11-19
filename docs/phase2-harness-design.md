@@ -1,6 +1,6 @@
 # Phase 2 Agent Harness 技术设计与实施计划
 
-> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。工具治理与原生 U0/最小 U1 已按用户授权实施，见 [Task 2.4 实施记录](phase2-task2.4.md)；预算、新事件和其余扩展仍为提案。
+> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。工具治理与原生 U0/最小 U1 已按用户授权实施，见 [Task 2.4 实施记录](phase2-task2.4.md)；根预算与期限见已实施的 [Task 2.5 记录](phase2-task2.5.md)；新事件和其余扩展仍为提案。
 
 ## 1. 审查范围与结论
 
@@ -73,7 +73,7 @@ flowchart TD
 
 `Nanobot.run()` 在当前任务执行；`run_streamed()` 创建后台任务并返回 `RunStream`。平台 SSE 为每次 `anext()` 再创建任务。因此异步生成器前后可能不在同一个 Task 中执行，不能把 ContextVar token 或 OpenTelemetry 上下文管理器跨 `yield` 保存。
 
-现有清理顺序是流生成器关闭、handle 关闭/等待、bot 关闭，再完成 Trace；取消清理由 AnyIO shield 保护。但 shield 不代表有界：`RunStream.aclose` 等待 SDK Task，`AgentLoop._aclose_unlocked` 等待追踪后台工作均没有内部总期限；`cmd_dream` 直接 create_task 还可能逃出追踪集合。Harness 必须沿所有权顺序扩展，为执行和清理分别设置期限，并在允许后台能力前解决遗漏追踪。Task 2.1 基线的 `build_bot()` 位于回收块之前；Task 2.2 已为成功构造的 Provider/Loop 增加临时所有权及异常关闭，执行/清理总期限仍待 Task 2.5。
+现有清理顺序是流生成器关闭、handle 关闭/等待、bot 关闭，再完成 Trace；取消清理由 AnyIO shield 保护。但 shield 不代表有界：`RunStream.aclose` 等待 SDK Task，`AgentLoop._aclose_unlocked` 等待追踪后台工作均没有内部总期限；`cmd_dream` 直接 create_task 还可能逃出追踪集合。Harness 必须沿所有权顺序扩展，为执行和清理分别设置期限，并在允许后台能力前解决遗漏追踪。Task 2.1 基线的 `build_bot()` 位于回收块之前；Task 2.2 已为成功构造的 Provider/Loop 增加临时所有权及异常关闭，Task 2.5 已在平台 owner 层增加执行/清理总期限与清理隔离，native close 本身仍保留原语义。
 
 原生生命周期包括：`before_run`、`after_run`、`on_error`、`on_finally`、`before_model_request`、`before_iteration`、流与推理回调、工具批次/单次回调、`after_iteration`、`finalize_content`。Run 级 context 是快照；不能假定改写它会改变真实执行状态。`before_model_request()` 没有请求参数，观察的是准备后的逻辑请求，不包含 Provider 内部每次物理尝试。
 
@@ -167,7 +167,7 @@ backend/app/harness/
 
 使用 `RunOutcome` 作为内部最终事实；单次工具被拒可向模型返回结构化错误并继续，整次预算/期限耗尽必须置根 stop flag，取消未执行工作，不额外请求模型总结。不能以一般工具错误字符串代表 run 已停止。SDK 捕获异常后返回错误或收尾被吞并时，平台仍根据根停止决定生成真实终态，不能伪报成功。
 
-保留现有 `run.completed/run.failed` 终态事件和 DB `completed/failed/cancelled`；计划将治理提前停止映射为 `run.failed + 固定 code/stop_reason`，保留已产生文本，DB 仍是 failed，并同步修改 `ChatRun.finish()` 的安全 error_code 白名单。正常原生 `max_iterations` 是否视为不完整，需由 Task 2.5 明确且覆盖回归。客户端主动断连通常无法再接收终态，但 DB 与 Trace 必须完成 cancelled。
+保留现有 `run.completed/run.failed` 终态事件和 DB `completed/failed/cancelled`；Task 2.5 已将治理提前停止映射为 `run.failed + 固定 code/stop_reason`，保留已产生文本，DB 仍是 failed，并通过 `ChatRun.finish()` 的安全 error_code 白名单及 0004 CHECK 迁移持久化。Harness 开启时原生 `max_iterations` 视为 budget_exceeded；关闭时兼容原行为。客户端主动断连通常无法再接收终态，但 DB 与 Trace 必须完成 cancelled。
 
 终态只由 controller 生成一次；Hook 只能提交事实和建议，不直接结束 DB/Trace。取消与超时竞态采用锁内 first-writer-wins 的停止决定，原始运行结果单独保留供内部诊断；清理故障可以使未结束的成功运行失败，不能覆盖已确定的用户取消原因。强制停止后不再准入新工具或模型请求。
 
@@ -231,7 +231,7 @@ U0 未实施或验证不通过时不启用强制模式；若人工审查不接�
 
 ### 6.3 最小上游扩展候选
 
-原生 `AgentLoop.from_config()` 已接受 caller-owned Registry、hooks、hook_factories、Provider，不需要重写主 Loop。下表保留 Task 2.1 的候选方案；Task 2.4 已实现 U0 和以 registry factory/创建前 guard 为范围的最小 U1，完整 child Hook/预算传播尚未开放。U2/U3 未实施：
+原生 `AgentLoop.from_config()` 已接受 caller-owned Registry、hooks、hook_factories、Provider，不需要重写主 Loop。下表保留 Task 2.1 的候选方案；Task 2.4 已实现 U0 和以 registry factory/创建前 guard 为范围的最小 U1，完整 child 生命周期尚未开放。Task 2.5 已实现 U2，U3 未实施：
 
 | 候选 | 拟修改位置 | 最小目的 | 验收/替代方案 |
 | --- | --- | --- | --- |
@@ -396,6 +396,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.5：预算控制
 
+- 实现状态：根尝试/工具预算、Token 预留、独立期限与清理隔离已接入，见 [实施记录](phase2-task2.5.md)。真实子任务固定关闭，未承诺 wire 或账单硬上限。
 - 现状/问题：轮次不是模型尝试数，原生 observer 不能强制准入，摘要和 retry 在其他路径发生。
 - 目标/范围：根共享的模型尝试/工具/子任务上限、execution deadline、Token 阈值及完整停止语义；先覆盖现有平台 Provider。
 - 文件：新增 `harness/budget.py`、`backend/tests/test_budget_controller.py`；修改 controller/runtime/安全 stop_reason 投影；必要 U2 补丁与原生测试，U3 仅有精确 wire 要求时实施。
@@ -532,9 +533,9 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 | 私有数据与共享知识 | 原生用户会话和 spill 不共享；管理员发布的业务知识可共享；旧数据不猜测归属或自动迁移 | 2.7 |
 | 未完成清理 | 标为不可继续准入，保留所有权与诊断，不谎报释放、不复用运行器 | 2.2/2.5 |
 
-本段记录 Task 2.1 的历史验收边界；Task 2.2–2.4 的已实施范围和剩余缺口以各任务记录为准。真实外部模型、远端 Langfuse、真实企业 MCP 数据源本次未验收。执行治理/预算新接口也没有实现，当前测试证明的是现有源码事实与风险，而不是未来方案已达标。
+本段记录 Task 2.1 的历史验收边界；Task 2.2–2.5 的已实施范围和剩余缺口以各任务记录为准。真实外部模型、远端 Langfuse、真实企业 MCP 数据源本次未验收。执行治理/预算新接口也没有实现，当前测试证明的是现有源码事实与风险，而不是未来方案已达标。
 
-Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.4 已分别获得用户授权实施，仍不表示 Phase 2 已完成。代码审查应重点检查：所有“现有接口”是否有附文证据、新接口是否明确标注提案、执行治理是否存在 fail-open 路径、预算口径是否诚实、每个计划文件是否有必要，以及测试是否证明真实执行而非仅验证配置存在。
+Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.5 已分别获得用户授权实施，仍不表示 Phase 2 已完成。代码审查应重点检查：所有“现有接口”是否有附文证据、新接口是否明确标注提案、执行治理是否存在 fail-open 路径、预算口径是否诚实、每个计划文件是否有必要，以及测试是否证明真实执行而非仅验证配置存在。
 
 ### 16.1 Task 2.1 交付完成检查
 
@@ -545,4 +546,4 @@ Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.4 已分�
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
 | Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
-| Task 2.2–2.4 及后续实现 | 基础设施、生命周期和受限能力治理已接入；Task 2.5–2.12 未开始 |
+| Task 2.2–2.5 及后续实现 | 基础设施、治理、根预算与期限已接入；Task 2.6–2.12 未开始 |

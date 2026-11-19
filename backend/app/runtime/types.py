@@ -87,3 +87,22 @@ class RunEvent:
                 "message": "Native commands are not available",
             },
         )
+
+    @classmethod
+    def stopped(cls, request: RunRequest, reason: str) -> "RunEvent":
+        messages = {
+            "budget_exceeded": "Execution budget exceeded",
+            "deadline_exceeded": "Execution deadline exceeded",
+            "usage_unavailable": "Model usage is unavailable for budget enforcement",
+            "queue_timeout": "Execution queue wait timed out",
+            "cleanup_timeout": "Execution cleanup did not finish in time",
+            "worker_unavailable": "Execution worker is unavailable",
+        }
+        if reason not in messages:
+            return cls.failed(request)
+        return cls(
+            "run.failed",
+            request.run_id,
+            request.session_id,
+            {"code": reason, "stop_reason": reason, "message": messages[reason]},
+        )

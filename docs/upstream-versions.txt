@@ -6,3 +6,5 @@ Learn Claude Code 与 DeerFlow 为参考资料，未替换当前 Runtime。
 
 Task 2.4 对 nanobot 增加 U0 与最小 U1 补丁；来源原始指纹及差异、兼容性、回滚见 upstream-patches.md。
 upstream-versions.json 现记录带补丁的工作快照；另外两份参考源码未变。
+
+Task 2.5 追加 U2 Provider 尝试准入与控制异常透传；最新指纹仍由 JSON 记录，历史指纹和补丁范围见 upstream-patches.md。

@@ -154,3 +154,5 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 PLAYWRIGHT_BROWSERS_PATH="$PWD/.
 按 AGENTS.md 创建本任务独立 commit，保留工作区既有用户文件及暂存内容。完整回滚方法见补丁记录。关闭 Harness 可恢复原有能力装配；已启用 Harness 的部署升级到本任务后会受到第 3 节的明确能力收紧。
 
 Task 2.5 的模型/工具预算、执行及清理 deadline、不可清理 worker 隔离尚未实现。真实子 Agent、企业 MCP、插件能力、持久人工审批和多租户沙箱没有开放。未验证真实付费模型或远端企业 MCP；不承诺阻止可信 Python 任意代码副作用、外部事务回滚或所有物理请求账单上限。完成审查后再进入 Task 2.5。
+
+后续状态：用户已授权 Task 2.5 并完成预算与期限实现，详见 [实施记录](phase2-task2.5.md)。本文件保留 Task 2.4 当时的测试及未开放范围。

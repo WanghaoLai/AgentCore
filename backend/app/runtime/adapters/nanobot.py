@@ -90,6 +90,43 @@ class NanobotRuntimeAdapter:
         if self.governance is not None:
             self.governance.check_input(request.message)
 
+    def _check_native_result(self, result):
+        if (
+            self.controller
+            and result is not None
+            and result.stop_reason == "max_iterations"
+        ):
+            from app.harness.budget import BudgetLimitError
+
+            self.controller.record_result("max_iterations")
+            self._record_stop(StopReason.BUDGET_EXCEEDED)
+            raise BudgetLimitError("budget_exceeded")
+
+    async def _execute(self, operation):
+        if self.controller is None:
+            return await operation()
+        from app.harness.budget import BudgetLimitError
+
+        try:
+            with self._activation():
+                return await self.controller.resources.execute(operation)
+        except BudgetLimitError as error:
+            self._record_stop(StopReason(error.reason))
+            raise
+
+    async def _close_stream(self, source, handle):
+        if self.controller is None:
+            try:
+                await source.aclose()
+            finally:
+                await handle.aclose()
+            return
+        self.controller.begin_cleanup()
+        try:
+            await self.controller.resources.cleanup(source.aclose)
+        finally:
+            await self.controller.resources.cleanup(handle.aclose)
+
     async def run(self, request: RunRequest) -> RunResult:
         try:
             async with self._lock:
@@ -99,11 +136,14 @@ class NanobotRuntimeAdapter:
                     self.trace.activate() if self.trace else nullcontext(),
                 ):
                     self._check_input(request)
-                    result = await self.bot.run(
-                        request.message,
-                        session_key=f"agentcore:{request.session_id}",
-                        **self._hook_kwargs(),
+                    result = await self._execute(
+                        lambda: self.bot.run(
+                            request.message,
+                            session_key=f"agentcore:{request.session_id}",
+                            **self._hook_kwargs(),
+                        )
                     )
+                self._check_native_result(result)
                 if result.error:
                     raise RuntimeError("Agent execution failed")
                 redactor = TextRedactor(self._secrets)
@@ -142,15 +182,24 @@ class NanobotRuntimeAdapter:
                     self.trace.activate() if self.trace else nullcontext(),
                 ):
                     self._check_input(request)
-                    handle = await self.bot.run_streamed(
-                        request.message,
-                        session_key=f"agentcore:{request.session_id}",
-                        **self._hook_kwargs(),
+                    handle = await self._execute(
+                        lambda: self.bot.run_streamed(
+                            request.message,
+                            session_key=f"agentcore:{request.session_id}",
+                            **self._hook_kwargs(),
+                        )
                     )
                 source = handle.stream_events()
+                if self.controller:
+                    self.controller.resources.retain(handle)
+                    self.controller.resources.retain(source)
                 try:
                     finished = False
-                    async for raw in source:
+                    while True:
+                        try:
+                            raw = await self._execute(lambda: anext(source))
+                        except StopAsyncIteration:
+                            break
                         if finished:
                             continue
                         if raw.type == "text.delta":
@@ -179,6 +228,7 @@ class NanobotRuntimeAdapter:
                             yield event(raw.type, data)
                         elif raw.type == "run.completed":
                             result = raw.result
+                            self._check_native_result(result)
                             if result is None or not result.error:
                                 remaining = redactor.feed("", final=True)
                                 if remaining:
@@ -208,9 +258,11 @@ class NanobotRuntimeAdapter:
                         # Drop reasoning.*, text.completed and unknown events.
                     # Drain the SDK sentinel and let successful task cleanup finish normally.
                     with self._activation():
-                        await handle.wait()
+                        await self._execute(handle.wait)
                     if terminal.type == "run.failed":
                         self._record_stop(failure_reason)
+                    if self.controller and terminal.type == "run.completed":
+                        self.controller.record_result(terminal.data.get("stop_reason"))
                 except (asyncio.CancelledError, GeneratorExit):
                     self._record_stop(StopReason.CANCELLED)
                     raise
@@ -222,18 +274,10 @@ class NanobotRuntimeAdapter:
                     with self._activation():
                         with anyio.CancelScope(shield=True):
                             try:
-                                try:
-                                    await source.aclose()
-                                finally:
-                                    await handle.aclose()
+                                await self._close_stream(source, handle)
                             except BaseException:
                                 self._record_stop(StopReason.CLEANUP_FAILED)
                                 raise
-                if self.controller:
-                    if terminal.type == "run.completed":
-                        self.controller.record_result(terminal.data.get("stop_reason"))
-                    else:
-                        self.controller.record_stop(failure_reason)
         except (asyncio.CancelledError, GeneratorExit):
             self._record_stop(StopReason.CANCELLED)
             raise

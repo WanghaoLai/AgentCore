@@ -54,8 +54,12 @@ def mysql_name():
             command.upgrade(config, "head")
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
-                == "0003_model_credentials"
+                == "0004_harness_stop_reasons"
             )
+            # Empty-data roundtrip validates backward compatibility without
+            # rewriting any historical message codes.
+            command.downgrade(config, "0003_model_credentials")
+            command.upgrade(config, "head")
             assert connection.scalar(text("SELECT COUNT(*) FROM roles")) == 4
             assert "starred" in {
                 c["name"] for c in inspect(connection).get_columns("sessions")
@@ -630,3 +634,98 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
             sock.close()
 
     asyncio.run(scenario())
+
+
+def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
+    platform, mysql_name
+):
+    from app.harness.budget import BudgetLimitError
+
+    class Stopped(Runtime):
+        async def run(self, request):
+            self.requests.append(request)
+            raise BudgetLimitError(request.message)
+
+        async def stream(self, request):
+            self.requests.append(request)
+            yield RunEvent("run.started", request.run_id, request.session_id)
+            yield RunEvent(
+                "text.delta",
+                request.run_id,
+                request.session_id,
+                {"delta": "safe-partial"},
+            )
+            yield RunEvent(
+                "run.failed",
+                request.run_id,
+                request.session_id,
+                {"code": request.message, "message": "Execution stopped"},
+            )
+
+    async def scenario():
+        runtime = Stopped()
+        async with platform(runtime) as (client, tokens, factory, _tenant, _users):
+            _, _, session = await create_graph(client, tokens["owner"])
+            codes = [
+                "budget_exceeded",
+                "deadline_exceeded",
+                "usage_unavailable",
+                "queue_timeout",
+                "cleanup_timeout",
+                "worker_unavailable",
+                "command_not_available",
+                "PRIVATE-UNTRUSTED-CODE",
+            ]
+            for streaming in (False, True):
+                for code in codes:
+                    response = await client.post(
+                        "/api/v1/chat/stream" if streaming else "/api/v1/chat",
+                        headers=tokens["owner"],
+                        json={"session_id": session["id"], "message": code},
+                    )
+                    assert response.status_code == (200 if streaming else 502)
+                    async with factory() as db:
+                        row = await db.scalar(
+                            select(Message).where(
+                                Message.run_id == runtime.requests[-1].run_id,
+                                Message.role == "assistant",
+                            )
+                        )
+                        assert row.status == "failed" and row.finished_at is not None
+                        assert row.error_code == (
+                            code
+                            if code != "PRIVATE-UNTRUSTED-CODE"
+                            else "agent_execution_failed"
+                        )
+                        assert row.content == ("safe-partial" if streaming else "")
+                        assert row.total_tokens is None
+
+    asyncio.run(scenario())
+    # A populated rollback must fail before touching constraints, versions or
+    # persisted reasons; the empty roundtrip is covered by mysql_name above.
+    legacy = create_database_engine(
+        DatabaseSettings().model_copy(update={"database": mysql_name})
+    )
+    try:
+        with legacy.begin() as connection:
+            config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+            config.attributes["connection"] = connection
+            before = connection.execute(
+                text("SELECT error_code, COUNT(*) FROM messages GROUP BY error_code")
+            ).all()
+            with pytest.raises(RuntimeError, match="Harness stop records"):
+                command.downgrade(config, "0003_model_credentials")
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == "0004_harness_stop_reasons"
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT error_code, COUNT(*) FROM messages GROUP BY error_code"
+                    )
+                ).all()
+                == before
+            )
+    finally:
+        legacy.dispose()

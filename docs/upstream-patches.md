@@ -35,3 +35,17 @@ ToolExecutionAborted 是普通 RuntimeError 子类，通过明确的 except 分�
 回滚本任务完整 commit（包含调用侧、原生修改、指纹和测试），不能仅回滚 native 扩展而保留启用的治理调用侧。存在后续提交时按 Git 依赖检查后 revert；不得硬重置用户内容。关闭 HARNESS 可恢复既有平台能力装配，但保留可选原生扩展；旧调用者不传新参数时走原有能力路径。
 
 升级 nanobot 时先比较上述四个源码文件和实际调用链，重放全部扩展契约及受影响原生测试，再更新清单；不允许仅改指纹以掩盖补丁丢失。
+
+
+## Task 2.5：nanobot U2 模型尝试准入
+
+2026-11-19，输入为 Task 2.4 提交 `1fe2352` 后快照，SHA-256 `60b3695e272a066809090224c3af4a846de943e84e69a79a75eb737a234456d0`。本次后当前 SHA-256：`053fd9d5e67d2e25e9245af957a1e8e39e575b2017668298af08a4398f5b83de`，仍为 2468 个跟踪文件。此前 U0/最小 U1 保留；两个其他参考项目和所有许可证不变。
+
+- [providers/base.py](../references/nanobot/nanobot/providers/base.py)：新增可选 LLMCallInterceptor / set_llm_call_interceptor；_safe_chat 和 _safe_chat_stream 在普通错误转换区外委托 interceptor，原逻辑保留于 uncontrolled 方法。默认 None 兼容；已有 observer 和 usage 流程不改写。
+- [providers/fallback_provider.py](../references/nanobot/nanobot/providers/fallback_provider.py)：把 interceptor 转传 primary 与延迟 fallback 叶子；ExecutionControlError 不转换成模型错误，也不在候选创建失败分支跳过。常规 retry 路径在叶子计数。
+- [agent/runner.py](../references/nanobot/nanobot/agent/runner.py)：迭代耗尽后的额外收尾透传 ExecutionControlError，普通模型失败仍按原生降级。
+- [agent/execution_policy.py](../references/nanobot/nanobot/agent/execution_policy.py)：复用已有 ExecutionControlError，扩展其描述；InboundMessage 仅用于类型注解，移入 TYPE_CHECKING，避免 Provider → bus → Provider 循环导入。不增加第二个控制异常总线。
+
+未改写 retry、fallback 路由、Consolidator/Memory、主循环或客户端发送点；U3 没有实施。普通 RuntimeError 仍按原错误转换；只有已有的明确执行控制异常透传。raw chat / chat_stream、uncontrolled 方法及任意可信 Python 自行发送不作为受管业务 API；当前平台实际执行通过 retry-managed native safe-call，已检查所有 Provider 的覆盖/覆写点，只有 FallbackProvider 有额外 retry 装配。
+
+验证见 [Task 2.5](phase2-task2.5.md)：真实重试、fallback、收尾、摘要降级和受控 native child 的根预算，原生默认行为回归，以及开启 Harness 的 OTLP 基线。关闭 Harness 时不安装 interceptor；运行中已隔离 worker 不通过关开恢复。回滚须同时撤销本任务调用侧与原生接口，并恢复上一版指纹；不能单独删 setter 后以无预算方式继续执行。

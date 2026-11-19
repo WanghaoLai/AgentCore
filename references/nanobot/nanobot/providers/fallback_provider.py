@@ -10,9 +10,11 @@ from typing import Any
 
 from loguru import logger
 
+from nanobot.agent.execution_policy import ExecutionControlError
 from nanobot.events import NO_EVENTS, RetryStatusEvent
 from nanobot.providers.base import (
     GenerationSettings,
+    LLMCallInterceptor,
     LLMCallObserver,
     LLMProvider,
     LLMResponse,
@@ -173,6 +175,11 @@ class FallbackProvider(LLMProvider):
     def set_fallback_model_observer(self, observer: FallbackModelObserver | None) -> None:
         """Attach a process-level observer without changing request call signatures."""
         self._fallback_model_observer = observer
+
+    def set_llm_call_interceptor(self, interceptor: LLMCallInterceptor | None) -> None:
+        """Forward admission to primary and lazily constructed fallback leaves."""
+        super().set_llm_call_interceptor(interceptor)
+        self._primary.set_llm_call_interceptor(interceptor)
 
     def set_llm_call_observer(self, observer: LLMCallObserver | None) -> None:
         """Attach usage recording to the primary and future fallback leaves."""
@@ -604,6 +611,9 @@ class FallbackProvider(LLMProvider):
             try:
                 fallback_provider = self._provider_factory(fallback)
                 fallback_provider.set_llm_call_observer(self._llm_call_observer)
+                fallback_provider.set_llm_call_interceptor(self._llm_call_interceptor)
+            except ExecutionControlError:
+                raise
             except Exception as exc:
                 logger.warning(
                     "Failed to create provider for fallback '{}': {}", fallback_model, exc
@@ -723,7 +733,7 @@ class FallbackProvider(LLMProvider):
         """Turn provider exceptions into error responses without swallowing cancellation."""
         try:
             return await call(provider, kwargs), None
-        except (asyncio.CancelledError, ProviderStateCommitError):
+        except (asyncio.CancelledError, ProviderStateCommitError, ExecutionControlError):
             raise
         except Exception as exc:
             response = LLMProvider._error_response_from_exception(exc)
