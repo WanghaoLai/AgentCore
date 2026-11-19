@@ -4,6 +4,14 @@
 
 当前 Phase 1 已接入认证、模型/Agent 配置、会话与可见消息持久化、POST SSE、取消清理及前端刷新恢复。适用范围为单 worker、本地可信开发环境。
 
+完成依赖安装、MySQL 配置和迁移后，一键启动开发环境：
+
+```sh
+./start.sh
+```
+
+访问 `http://127.0.0.1:5173/app/`。在启动终端按 Ctrl+C，或另开终端执行 `./stop.sh`，即可停止前后端。macOS 也可双击 `start.command` / `stop.command`。端口、热重载和日志说明见 [启动脚本](docs/development.md)。
+
 - [安装、初始化管理员与 Phase 1 验收](docs/phase1.md)
 - [前端开发](docs/frontend.md)
 - [数据库设计](docs/database.md)

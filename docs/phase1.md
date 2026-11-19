@@ -30,6 +30,8 @@ PYTHONPATH=backend .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 前端开发可以另启 `npm run dev --prefix frontend`，访问 `http://127.0.0.1:5173/app/`。默认使用真实 API；`VITE_DATA_MODE=demo` 才启用演示模式，登录页也保留独立演示入口。不要在 `VITE_*` 中放密钥。
 
+完成上述首次安装及初始化后，日常开发运行 `./start.sh` 即可同时启动前后端；停止运行 `./stop.sh` 或按 Ctrl+C。详见 [一键启动说明](development.md)。
+
 ## 首次使用
 
 1. 登录后，在“模型配置”中添加模型。支持 OpenAI、Anthropic、DeepSeek、Qwen/dashscope、OpenRouter、Ollama 和 OpenAI Compatible/custom。

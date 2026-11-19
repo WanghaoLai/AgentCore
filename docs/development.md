@@ -1,0 +1,79 @@
+# 一键启动前后端
+
+适用 macOS / Linux 本地开发。前端使用 Vite，后端使用项目 `.venv` 中的 Uvicorn。所有服务仅绑定 `127.0.0.1`。
+
+## 首次准备
+
+先按 [Phase 1 文档](phase1.md) 安装 Python/前端依赖、配置 `.env`、启动 MySQL、执行 Alembic 迁移并初始化管理员。脚本不会安装依赖、修改 `.env`、启动 MySQL、建表、迁移或重置账号。
+
+要求项目根目录 `.venv/bin/python` 可用、Python 依赖完整、Node.js 22.13+、npm 及 `frontend/node_modules` 已安装。
+
+## 日常使用
+
+项目根目录执行：
+
+```sh
+./start.sh
+```
+
+- 前端：`http://127.0.0.1:5173/app/`
+- 后端 API 文档：`http://127.0.0.1:8000/docs`
+- 默认真实 API 模式，前端代理自动指向本次启动的后端。
+- 前端自带热更新；后端默认单进程，添加 `--reload` 可开启代码热重载。
+- 终端保持运行；按 Ctrl+C 同时停止前后端。关闭终端前建议主动停止。
+
+从其他目录也可以通过脚本的绝对路径启动，脚本会自动定位工程目录。macOS 可双击根目录的 `start.command`，它会在终端运行相同脚本；双击 `stop.command` 可停止这一实例。
+
+另开终端停止：
+
+```sh
+./stop.sh
+```
+
+停止操作幂等，只清理本项目启动器创建的服务进程组。停止脚本通过当前实例标识发送停止请求，不按端口杀进程，也不根据残留 PID 文件发送信号。未使用启动器启动的服务需要在其原终端自行停止。
+
+## 端口与热重载
+
+```sh
+./start.sh --backend-port 8001 --frontend-port 5174 --reload
+```
+
+前后端端口不能相同。端口被占用时脚本明确报错，不抢占已有服务或让 Vite 静默选择其他端口。修改后端端口时会同时设置前端代理目标；启动器固定本次前端为 API 模式，不修改任何环境文件。
+
+后端代码热重载会重启 Runtime，正在执行的对话可能中断。MySQL 仍是单 worker 的本地开发模式。
+
+## 日志与失败处理
+
+- 后端日志：`.local/dev/backend.log`
+- 前端日志：`.local/dev/frontend.log`
+- 日志追加保存，权限为 0600，整个 `.local/` 被 Git 忽略。
+- 每个服务最多等待 45 秒启动，前端就绪后额外验证 `/health` 代理。
+- 启动中失败或某个服务异常退出时，启动器清理本次启动的其他服务，返回非零退出码。
+- 停止优先发送 SIGTERM，等待最多 10 秒；必要时清理仍留在本次进程组的子进程，包括 npm/Vite 或后端重载进程。
+- 重复启动由文件锁拦截；正常退出后清除实例状态。
+
+可另开终端查看日志：
+
+```sh
+tail -f .local/dev/backend.log .local/dev/frontend.log
+```
+
+数据库连接或迁移版本错误时，先检查本地 MySQL、`.env` 和 Alembic 版本，按 Phase 1 文档处理后重新启动。进程被 `kill -9`、系统断电等情况无法执行退出清理，残留端口会在下次启动时被检测到；需要自行确认原服务状态，脚本不会盲目终止占用者。
+
+## 验证
+
+```sh
+bash -n start.sh stop.sh start.command stop.command
+.venv/bin/python -m pytest backend/tests/test_dev_launcher.py -q
+```
+
+测试覆盖真实子进程清理、启动失败回收、异常退出联动、重复启动、残留停止请求、端口冲突以及从其他工作目录调用。另使用备用端口验证真实 FastAPI、Vite 页面与 API 代理启动，再通过停止脚本确认端口释放。
+
+## 验证
+
+```sh
+.venv/bin/python -m pytest backend/tests/test_dev_launcher.py -q
+bash -n start.sh stop.sh start.command stop.command
+```
+
+专项测试 11 项通过，覆盖代理目标、重复启动、端口占用、残留/损坏控制文件、子进程异常退出、启动失败清理和跨工作目录入口。实际服务已验证数据库健康、Vite 页面、代理、停止脚本，以及启用热重载时 Ctrl+C 释放进程和端口。
