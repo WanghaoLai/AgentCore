@@ -1,5 +1,6 @@
 """Execution bookkeeping, independent of SDK objects, transport and telemetry."""
 
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -31,6 +32,40 @@ class StopReason(StrEnum):
     CLEANUP_FAILED = "cleanup_failed"
 
 
+class LifecyclePhase(StrEnum):
+    BEFORE_RUN = "before_run"
+    BEFORE_ITERATION = "before_iteration"
+    MODEL_REQUEST = "model_request"
+    BEFORE_TOOLS = "before_tools"
+    TOOL_ATTEMPT = "tool_attempt"
+    TOOL_SUCCESS = "tool_success"
+    TOOL_ERROR = "tool_error"
+    AFTER_ITERATION = "after_iteration"
+    AFTER_RUN = "after_run"
+    RUN_ERROR = "run_error"
+    RUN_CANCELLED = "run_cancelled"
+    FINALLY = "finally"
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleRecord:
+    sequence: int
+    phase: LifecyclePhase
+    scope_id: str
+    iteration: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleSnapshot:
+    records: tuple[LifecycleRecord, ...]
+    counts: tuple[tuple[LifecyclePhase, int], ...]
+    dropped: int
+    observer_failures: int
+
+    def count(self, phase: LifecyclePhase) -> int:
+        return dict(self.counts).get(phase, 0)
+
+
 @dataclass(frozen=True, slots=True)
 class RunOutcome:
     state: RunState
@@ -49,6 +84,7 @@ class RunSnapshot:
     finished_at: float | None
     outcome: RunOutcome | None
     cleanup_failed: bool
+    lifecycle: LifecycleSnapshot
 
 
 # The binding is per Task; the root controller is explicitly shared by child
@@ -91,6 +127,10 @@ class RunController:
         self._result_completed = False
         self._outcome: RunOutcome | None = None
         self._cleanup_failed = False
+        self._lifecycle: deque[LifecycleRecord] = deque(maxlen=128)
+        self._lifecycle_counts: dict[LifecyclePhase, int] = {}
+        self._lifecycle_sequence = 0
+        self._observer_failures = 0
 
     @property
     def context(self) -> RunContext:
@@ -176,7 +216,42 @@ class RunController:
                 self._finished_at,
                 self._outcome,
                 self._cleanup_failed,
+                LifecycleSnapshot(
+                    tuple(self._lifecycle),
+                    tuple(
+                        (phase, self._lifecycle_counts[phase])
+                        for phase in LifecyclePhase
+                        if phase in self._lifecycle_counts
+                    ),
+                    self._lifecycle_sequence - len(self._lifecycle),
+                    self._observer_failures,
+                ),
             )
+
+    def observe(self, phase: LifecyclePhase, iteration: int | None = None) -> None:
+        """Record bounded native lifecycle facts, never SDK payloads or IDs."""
+        if not isinstance(phase, LifecyclePhase):
+            raise TypeError("Unknown lifecycle phase")
+        if iteration is not None and (type(iteration) is not int or iteration < 0):
+            raise ValueError("Iteration must be a non-negative integer")
+        binding = _CURRENT.get()
+        if binding is None or binding[0] is not self:
+            raise RuntimeError("Lifecycle observation has no matching run binding")
+        with self._lock:
+            if self._outcome is not None:
+                return
+            self._lifecycle_sequence += 1
+            self._lifecycle_counts[phase] = self._lifecycle_counts.get(phase, 0) + 1
+            self._lifecycle.append(
+                LifecycleRecord(
+                    self._lifecycle_sequence, phase, binding[1].scope_id, iteration
+                )
+            )
+
+    def record_observer_failure(self) -> None:
+        with self._lock:
+            if self._outcome is None:
+                self._observer_failures += 1
 
     @contextmanager
     def activate(self, context: RunContext | None = None) -> Iterator[RunContext]:

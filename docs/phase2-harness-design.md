@@ -1,6 +1,6 @@
 # Phase 2 Agent Harness 技术设计与实施计划
 
-> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)。本文其余执行治理、预算、新事件和原生扩展接口仍为未实现的提案。
+> Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。本文其余执行治理、预算、新事件和原生扩展接口仍为未实现的提案。
 
 ## 1. 审查范围与结论
 
@@ -378,10 +378,11 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.3：Lifecycle Hooks
 
+- 实现状态：已接入有界生命周期事实及上下文强制检查，默认关闭；见 [实施记录](phase2-task2.3.md)。不代表工具准入或预算已实现。
 - 现状/问题：原生已经有 Hook 和工厂；默认异常隔离，工厂失败忽略。
 - 目标/范围：适配生命周期事实，普通观察与强制检查分开，不新建 Hook 框架。
 - 文件：新增 `harness/hooks.py`、`backend/tests/test_harness_hooks.py`；修改 runtime 装配/Adapter；现有 `observability/hooks.py` 只在需要去重时调整。
-- 方案/风险：复用 factory 的 per-turn 实例化，强制对象预先验证；必要检查才使用 reraise。避免工厂失败导致裸执行，避免更改 snapshot 被误认为控制执行。
+- 方案/风险：每次 SDK 调用前预构造原生 Hook，经公开 hooks 参数传入；不依赖失败会跳过的 native factory。必要检查才使用 reraise。避免工厂失败导致裸执行，避免更改 snapshot 被误认为控制执行。
 - 验收：完整事件顺序；普通 Hook 报错不影响业务；强制检查可中止；工厂异常不能放行；原有工具 Span 仍只有一个；on_finally 幂等且取消安全。
 
 ### Task 2.4：工具治理
@@ -543,4 +544,4 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
 | Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
-| Task 2.2 及后续实现 | Task 2.2 基础设施已接入；Task 2.3–2.12 未开始 |
+| Task 2.2 / 2.3 及后续实现 | 基础设施和生命周期适配已接入；Task 2.4–2.12 未开始 |

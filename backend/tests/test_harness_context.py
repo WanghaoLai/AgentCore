@@ -235,7 +235,7 @@ def runtime_factory(monkeypatch, tmp_path, sdk):
         def observe(self, phase):
             observed.append((phase, current_run_context(), current_run_controller()))
 
-        async def run(self, message, *, session_key):
+        async def run(self, message, *, session_key, hooks=None):
             self.calls += 1
             self.observe("sdk-run")
             self.started.set()
@@ -245,7 +245,7 @@ def runtime_factory(monkeypatch, tmp_path, sdk):
                 raise RuntimeError("private-sdk-error")
             return sdk.RunResult(content="answer", stop_reason="stop")
 
-        async def run_streamed(self, message, *, session_key):
+        async def run_streamed(self, message, *, session_key, hooks=None):
             self.calls += 1
             self.observe("sdk-create")
             if self.mode == "startup-error":
@@ -573,7 +573,7 @@ def test_real_sdk_task_inherits_context_and_original_session_history_continues()
         import json
         import tempfile
         from pydantic import SecretStr
-        from app.harness import HarnessConfig, RunState, current_run_context, current_run_controller
+        from app.harness import HarnessConfig, LifecyclePhase, RunState, current_run_context, current_run_controller
         from app.runtime.configured import ConfiguredNanobotRuntime
         from app.runtime.types import RunRequest, RuntimeConfig
         from nanobot.providers import factory
@@ -631,7 +631,12 @@ def test_real_sdk_task_inherits_context_and_original_session_history_continues()
                 assert "first-user-message" in json.dumps(providers[1].messages)
                 for provider in providers:
                     assert provider.closed
-                    assert provider.controller.snapshot().outcome.state == RunState.COMPLETED
+                    snapshot = provider.controller.snapshot()
+                    assert snapshot.outcome.state == RunState.COMPLETED
+                    assert snapshot.lifecycle.count(LifecyclePhase.BEFORE_RUN) == 1
+                    assert snapshot.lifecycle.count(LifecyclePhase.FINALLY) == 1
+                    assert snapshot.lifecycle.count(LifecyclePhase.MODEL_REQUEST) == 1
+                    assert snapshot.lifecycle.observer_failures == 0
                 assert not runtime._lock.locked() and current_run_controller() is None
         asyncio.run(scenario())
         """

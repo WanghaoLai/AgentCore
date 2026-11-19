@@ -53,7 +53,7 @@ def test_audit_covers_all_sources_and_tasks():
 
 @pytest.mark.parametrize(
     "document",
-    [AUDIT, DESIGN, ROOT / "docs/phase2-task2.2.md"],
+    [AUDIT, DESIGN, ROOT / "docs/phase2-task2.2.md", ROOT / "docs/phase2-task2.3.md"],
     ids=lambda p: p.name,
 )
 def test_review_documents_have_resolvable_local_links(document):

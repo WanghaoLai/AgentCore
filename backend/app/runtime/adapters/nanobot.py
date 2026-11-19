@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
@@ -17,6 +18,8 @@ from app.runtime.types import RunEvent, RunRequest, RunResult
 
 if TYPE_CHECKING:
     from nanobot import Nanobot
+
+logger = logging.getLogger(__name__)
 
 
 class NanobotRuntimeAdapter:
@@ -59,12 +62,22 @@ class NanobotRuntimeAdapter:
         if self.controller:
             self.controller.record_stop(reason)
 
-    def _observation_kwargs(self):
-        if self.trace is None or self.trace.span is None:
-            return {}
-        from app.observability.hooks import ToolObservationHook
+    def _hook_kwargs(self):
+        hooks = []
+        if self.trace is not None and self.trace.span is not None:
+            try:
+                from app.observability.hooks import ToolObservationHook
 
-        return {"hooks": [ToolObservationHook(self.trace)]}
+                hooks.append(ToolObservationHook(self.trace))
+            except Exception:  # noqa: BLE001 - Optional telemetry fails open.
+                if self.controller:
+                    self.controller.record_observer_failure()
+                logger.warning("Tool lifecycle observation is unavailable")
+        if self.controller:
+            from app.harness.hooks import prepare_run_hooks
+
+            hooks.extend(prepare_run_hooks(self.controller))
+        return {"hooks": hooks} if hooks else {}
 
     async def run(self, request: RunRequest) -> RunResult:
         try:
@@ -77,7 +90,7 @@ class NanobotRuntimeAdapter:
                     result = await self.bot.run(
                         request.message,
                         session_key=f"agentcore:{request.session_id}",
-                        **self._observation_kwargs(),
+                        **self._hook_kwargs(),
                     )
                 if result.error:
                     raise RuntimeError("Agent execution failed")
@@ -119,7 +132,7 @@ class NanobotRuntimeAdapter:
                     handle = await self.bot.run_streamed(
                         request.message,
                         session_key=f"agentcore:{request.session_id}",
-                        **self._observation_kwargs(),
+                        **self._hook_kwargs(),
                     )
                 source = handle.stream_events()
                 try:

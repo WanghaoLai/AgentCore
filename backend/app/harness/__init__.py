@@ -2,6 +2,9 @@
 
 from app.harness.context import HarnessConfig, RunContext
 from app.harness.controller import (
+    LifecyclePhase,
+    LifecycleRecord,
+    LifecycleSnapshot,
     RunController,
     RunOutcome,
     RunSnapshot,
@@ -13,6 +16,9 @@ from app.harness.controller import (
 
 __all__ = [
     "HarnessConfig",
+    "LifecyclePhase",
+    "LifecycleRecord",
+    "LifecycleSnapshot",
     "RunContext",
     "RunController",
     "RunOutcome",

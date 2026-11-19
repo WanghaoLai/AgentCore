@@ -150,4 +150,4 @@ AGENTCORE_MYSQL_TEST=1 AGENTCORE_BROWSER_TEST=1 \
 
 自动验证未发现本任务范围内的未解决失败。保留的阶段限制包括：单 worker 串行执行、无跨进程持久状态、没有真实子 Agent scope 自动分配、没有工具/命令强制治理、没有执行/清理 deadline 和清理失败后的 worker 隔离。这些有明确后续任务，未以本次测试结果宣称完成。真实外部模型、远端 Langfuse、真实企业 MCP 不在本次验收范围。
 
-本任务可回滚独立 Git commit；关闭 HARNESS 可停止新上下文/状态记录。部分构造资源回收和生成器关闭修正保留为 Runtime 的兼容性修复。Task 2.3 尚未开始。
+本任务可回滚独立 Git commit；关闭 HARNESS 可停止新上下文/状态记录。部分构造资源回收和生成器关闭修正保留为 Runtime 的兼容性修复。Task 2.3 后续已由用户授权实施，新增生命周期 Hook 详见 [实施记录](phase2-task2.3.md)；本文件测试数字保留 Task 2.2 的历史验收结果。

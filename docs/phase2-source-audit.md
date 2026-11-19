@@ -6,7 +6,7 @@
 
 AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`。首轮 Task 2.1 材料提交为 `0078727`，本轮继续复核同一运行代码并补充证据；两个批次均未修改业务代码或参考源码。参考目录不是独立 Git 仓库，没有可靠上游 commit/tag，不以外部 HEAD 替换本地快照。
 
-后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随该任务更新到当前源码，参考项目 N/L/D 的快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。
+后续状态：用户已授权 Task 2.2，平台 A 类符号的行号随后续任务更新到当前源码，参考项目 N/L/D 的快照不变。本文风险描述保留审查时语义；Task 2.2 仅补入上下文、执行状态和已构造资源的清理所有权，治理缺口未因此自动修复，详见 [Task 2.2 实施记录](phase2-task2.2.md)。Task 2.3 随后接入原生生命周期观测与上下文检查，见 [实施记录](phase2-task2.3.md)；没有修复统一工具准入或预算旁路。
 
 | 快照 | tracked files | SHA-256 | License |
 | --- | --- | --- | --- |
@@ -29,7 +29,7 @@ AgentCore 运行代码基线提交：`2f76f768ce47fb4b0e7b8a33f69b165408b1d164`�
 | A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L32) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
 | A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L74) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
 | A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L129) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
-| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L102) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
+| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L115) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
 | A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L6) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |

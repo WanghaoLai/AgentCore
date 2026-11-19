@@ -39,6 +39,8 @@ def transport_chat():
 
 @pytest.fixture
 def sdk(monkeypatch):
+    from nanobot.agent.hook import AgentHook, AgentHookContext
+
     root = Path(__file__).resolve().parents[2] / "references" / "nanobot" / "nanobot"
     for name, path in {
         "nanobot": root,
@@ -63,8 +65,8 @@ def sdk(monkeypatch):
     provider.LLMUsage = usage.LLMUsage
     monkeypatch.setitem(sys.modules, provider.__name__, provider)
     hook = ModuleType("nanobot.agent.hook")
-    hook.AgentHook = object
-    hook.AgentHookContext = object
+    hook.AgentHook = AgentHook
+    hook.AgentHookContext = AgentHookContext
     monkeypatch.setitem(sys.modules, hook.__name__, hook)
     events = load("nanobot.sdk.types", root / "sdk" / "types.py")
     streaming = load("nanobot.sdk.streaming", root / "sdk" / "streaming.py")
