@@ -65,6 +65,7 @@ def test_audit_covers_all_sources_and_tasks():
         ROOT / "docs/phase2-convergence.md",
         ROOT / "docs/phase2-task2.7.md",
         ROOT / "docs/phase2-task2.8.md",
+        ROOT / "docs/phase2-task2.9.md",
     ],
     ids=lambda p: p.name,
 )

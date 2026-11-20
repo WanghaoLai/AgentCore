@@ -9,7 +9,14 @@ from pydantic import Field
 from app.api.contracts import Input
 from app.auth import DB, CurrentUser, require_manager
 from app.db.schema import Agent
-from app.harness.managers import MCPConfigError, MCPManager, MCPServerSpec, server_view
+from app.harness.managers import (
+    MCPConfigError,
+    MCPManager,
+    MCPServerSpec,
+    SkillName,
+    server_view,
+)
+from app.harness.skills import SkillManager
 from app.services.resources import can_manage, require_resource_manager, resource
 
 router = APIRouter(prefix="/api/v1")
@@ -33,6 +40,8 @@ async def operation(invoke):
             "unknown_server": 404,
             "invalid_reference": 422,
             "limit": 422,
+            "unknown_skill": 404,
+            "skill_conflict": 409,
         }.get(error.code, 503)
         raise HTTPException(status, "MCP configuration is unavailable") from None
     except (OSError, ValueError):
@@ -143,3 +152,80 @@ async def select_agent_mcp(
         "revision": updated,
         "server_ids": list(dict.fromkeys(s.hex for s in payload.server_ids)),
     }
+
+
+class SkillPublishInput(Input):
+    expected_revision: int = Field(ge=0, strict=True)
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    enabled: bool = Field(default=True, strict=True)
+
+
+class SkillSelectionInput(Input):
+    expected_revision: int = Field(ge=0, strict=True)
+    names: list[SkillName] = Field(max_length=16)
+
+
+@router.get("/skills")
+async def skills(request: Request, identity: CurrentUser):
+    require_manager(identity)
+    store = SkillManager(request.app.state.settings.data_dir)
+    document = await operation(lambda: store.store.read(identity.tenant_id))
+    catalog = await operation(store.catalog)
+    return {
+        "revision": document.revision,
+        "catalog": catalog,
+        "releases": [s.model_dump() for s in document.skills],
+    }
+
+
+@router.post("/skills/publish")
+async def publish_skill(
+    payload: SkillPublishInput, request: Request, identity: CurrentUser
+):
+    require_manager(identity)
+    updated, release = await operation(
+        lambda: SkillManager(request.app.state.settings.data_dir).publish(
+            identity.tenant_id, payload.expected_revision, payload.name, payload.enabled
+        )
+    )
+    return {"revision": updated, "release": release.model_dump()}
+
+
+@router.get("/agents/{agent_id}/skills")
+async def agent_skills(agent_id: UUID, request: Request, identity: CurrentUser, db: DB):
+    agent = await resource(db, Agent, agent_id, identity)
+    store = SkillManager(request.app.state.settings.data_dir)
+    document = await operation(lambda: store.store.read(identity.tenant_id))
+    entries = await operation(
+        lambda: store.view(
+            identity.tenant_id,
+            agent.id,
+            document,
+            request.app.state.settings.harness.disabled_skills,
+        )
+    )
+    return {
+        "revision": document.revision,
+        "names": list(document.skill_selections.get(agent.id, ())),
+        "skills": entries,
+        "can_manage": can_manage(agent, identity),
+        "requires_harness": True,
+    }
+
+
+@router.put("/agents/{agent_id}/skills")
+async def select_agent_skills(
+    agent_id: UUID,
+    payload: SkillSelectionInput,
+    request: Request,
+    identity: CurrentUser,
+    db: DB,
+):
+    agent = await resource(db, Agent, agent_id, identity)
+    require_resource_manager(agent, identity)
+    updated = await operation(
+        lambda: SkillManager(request.app.state.settings.data_dir).select(
+            identity.tenant_id, agent.id, payload.expected_revision, payload.names
+        )
+    )
+    return {"revision": updated, "names": list(dict.fromkeys(payload.names))}

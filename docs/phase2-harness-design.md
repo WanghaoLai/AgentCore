@@ -2,7 +2,7 @@
 
 > Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。工具治理与原生 U0/最小 U1 已按用户授权实施，见 [Task 2.4 实施记录](phase2-task2.4.md)；根预算与期限见已实施的 [Task 2.5 记录](phase2-task2.5.md)；无效工具循环检测见 [Task 2.6 记录](phase2-task2.6.md)；新事件和其余扩展仍为提案。
 
-2026-11-20 已按用户授权完成 [收敛](phase2-convergence.md)：业务库迁移与真实启动验收、实际工具执行 Span 及拦截计数修正，并明确 G-MEM/G-TOOLS/G-CHILD 三个后续验收门。随后已单独授权并实现 [Task 2.7](phase2-task2.7.md) 的私有命名空间、配置/可信上下文与当前范围 G-MEM 自动化验收；随后按授权实现 [Task 2.8](phase2-task2.8.md)：受管 MCP 登记/选择、原生连接生命周期与根运行只读知识示例；G-TOOLS 的此只读子集已具备自动化证据，待用户审查。Task 2.9–2.12 未实施，真实子 Agent 与业务 Skills 仍未开放。
+2026-11-20 已按用户授权完成 [收敛](phase2-convergence.md)：业务库迁移与真实启动验收、实际工具执行 Span 及拦截计数修正，并明确 G-MEM/G-TOOLS/G-CHILD 三个后续验收门。随后已单独授权并实现 [Task 2.7](phase2-task2.7.md) 的私有命名空间、配置/可信上下文与当前范围 G-MEM 自动化验收；随后按授权实现 [Task 2.8](phase2-task2.8.md)：受管 MCP 登记/选择、原生连接生命周期与根运行只读知识示例；G-TOOLS 的此只读子集已具备自动化证据，待用户审查。[Task 2.9](phase2-task2.9.md) 随后实现可信技能发布/选择和 business-research；Task 2.10–2.12 尚待实施，真实子 Agent 仍关闭。
 
 ## 1. 审查范围与结论
 
@@ -434,6 +434,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.9：Skill 管理与业务 Skill
 
+- 实现状态：可信发布、版本快照、Agent 选择和业务研究技能已实施，见 [实施记录](phase2-task2.9.md)；通过公开上下文 provider 复用原生 Loader，保持 canonical skills 目录和原生来源优先级。
 - 现状/问题：native SkillsLoader 已实现多来源/显式加载；管理/可信发布和授权分离缺失。
 - 目标/范围：受控列表、选择、版本/可用性与一份业务 research Skill，不做市场安装器。
 - 文件：扩展 managers/API；新增 `backend/business_skills/business-research/SKILL.md`、必要小型示例及 `backend/tests/test_skill_manager.py`；更新 Skill 使用文档。
@@ -551,4 +552,4 @@ Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.6 已分�
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
 | Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
-| Task 2.2–2.8 及后续实现 | 基础设施、治理、预算、循环、上下文与受管只读 MCP 已接入；Task 2.9–2.12 未开始 |
+| Task 2.2–2.8 及后续实现 | 基础设施、治理、预算、循环、上下文与受管只读 MCP 已接入；Task 2.9 已完成可信发布与只读业务研究；Task 2.10–2.12 未开始 |

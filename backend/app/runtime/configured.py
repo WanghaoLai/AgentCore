@@ -283,8 +283,17 @@ class ConfiguredNanobotRuntime:
                     if controller:
                         from app.harness.governance import ToolGovernance
 
+                        document = self.mcp_manager.read(config.tenant_id)
                         mcp_snapshot = self.mcp_manager.snapshot(
-                            config.tenant_id, config.agent_id
+                            config.tenant_id, config.agent_id, document=document
+                        )
+                        from app.harness.skills import SkillManager
+
+                        skill_snapshot = SkillManager(self.data_dir).snapshot(
+                            config.tenant_id,
+                            config.agent_id,
+                            document,
+                            controller.context.policy.disabled_skills,
                         )
                         governance = ToolGovernance(
                             controller,
@@ -372,6 +381,10 @@ class ConfiguredNanobotRuntime:
                                 except Exception:  # noqa: BLE001 - Optional telemetry fails open.
                                     controller.record_observer_failure()
                     if controller:
+                        if skill_snapshot.entries:
+                            bot.runtime.add_context_provider(
+                                skill_snapshot.provider(workspace, run.session_id)
+                            )
                         from app.harness.knowledge import (
                             read_shared_knowledge,
                             shared_knowledge_provider,

@@ -98,6 +98,16 @@ class MCPServer(MCPServerSpec):
     id: ServerId
 
 
+SkillName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]
+
+
+class SkillRelease(BaseModel):
+    model_config = ConfigDict(frozen=True, strict=True, extra="forbid")
+    name: SkillName
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    enabled: bool = True
+
+
 class MCPDocument(BaseModel):
     model_config = ConfigDict(
         frozen=True, strict=True, extra="forbid", hide_input_in_errors=True
@@ -107,6 +117,10 @@ class MCPDocument(BaseModel):
     selections: dict[str, Annotated[tuple[ServerId, ...], Field(max_length=8)]] = Field(
         default_factory=dict, max_length=512
     )
+    skills: tuple[SkillRelease, ...] = Field(default=(), max_length=16)
+    skill_selections: dict[
+        str, Annotated[tuple[SkillName, ...], Field(max_length=16)]
+    ] = Field(default_factory=dict, max_length=512)
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,6 +257,8 @@ class MCPManager:
             document = MCPDocument.model_validate_json(data)
             if len({s.id for s in document.servers}) != len(document.servers):
                 raise MCPConfigError()
+            if len({s.name for s in document.skills}) != len(document.skills):
+                raise MCPConfigError()
             for server in document.servers:
                 self._validate_reference(tenant, server)
             return document
@@ -273,12 +289,14 @@ class MCPManager:
             current = self.read(tenant)
             if current.revision != revision:
                 raise MCPConfigError("revision_conflict")
-            servers, selections, result = operation(current)
+            changes, result = operation(current)
             data = (
-                MCPDocument(
-                    revision=current.revision + 1,
-                    servers=tuple(servers),
-                    selections=selections,
+                MCPDocument.model_validate(
+                    {
+                        **current.model_dump(),
+                        **changes,
+                        "revision": current.revision + 1,
+                    }
                 )
                 .model_dump_json()
                 .encode()
@@ -310,8 +328,10 @@ class MCPManager:
                 raise MCPConfigError("unknown_server")
             server = MCPServer(**spec.model_dump(), id=server_id or uuid4().hex)
             return (
-                tuple(s for s in current.servers if s.id != server.id) + (server,),
-                dict(current.selections),
+                {
+                    "servers": tuple(s for s in current.servers if s.id != server.id)
+                    + (server,)
+                },
                 server,
             )
 
@@ -332,10 +352,12 @@ class MCPManager:
             if server_id not in {s.id for s in current.servers}:
                 raise MCPConfigError("unknown_server")
             return (
-                tuple(s for s in current.servers if s.id != server_id),
                 {
-                    a: tuple(s for s in ids if s != server_id)
-                    for a, ids in current.selections.items()
+                    "servers": tuple(s for s in current.servers if s.id != server_id),
+                    "selections": {
+                        a: tuple(s for s in ids if s != server_id)
+                        for a, ids in current.selections.items()
+                    },
                 },
                 None,
             )
@@ -368,12 +390,12 @@ class MCPManager:
                 selections[agent] = ids
             else:
                 selections.pop(agent, None)
-            return current.servers, selections, None
+            return {"selections": selections}, None
 
         return self._change(tenant, revision, operation)[0]
 
-    def snapshot(self, tenant, agent):
-        current = self.read(tenant)
+    def snapshot(self, tenant, agent, *, document=None):
+        current = document if document is not None else self.read(tenant)
         available = {s.id: s for s in current.servers if s.enabled}
         ids = current.selections.get(agent, ())
         if any(s not in available for s in ids):

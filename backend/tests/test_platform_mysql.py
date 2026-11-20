@@ -262,6 +262,85 @@ def test_auth_rbac_validation_and_current_membership(platform):
     asyncio.run(scenario())
 
 
+def test_skill_publication_and_agent_selection_use_existing_rbac_and_revision(platform):
+    from app.db.schema import Agent
+
+    async def scenario():
+        async with platform() as (client, tokens, factory, _tenant, _users):
+            _, agent, _ = await create_graph(client, tokens["owner"])
+            endpoint = "/api/v1/agents/" + agent["id"] + "/skills"
+            for role in ("member", "viewer"):
+                assert (
+                    await client.get("/api/v1/skills", headers=tokens[role])
+                ).status_code == 403
+                assert (
+                    await client.post(
+                        "/api/v1/skills/publish",
+                        headers=tokens[role],
+                        json={"expected_revision": 0, "name": "business-research"},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.get(endpoint, headers=tokens[role])
+                ).status_code == 404
+            catalog = await client.get("/api/v1/skills", headers=tokens["owner"])
+            assert (
+                catalog.status_code == 200
+                and catalog.json()["catalog"][0]["name"] == "business-research"
+            )
+            published = await client.post(
+                "/api/v1/skills/publish",
+                headers=tokens["owner"],
+                json={"expected_revision": 0, "name": "business-research"},
+            )
+            assert published.status_code == 200 and published.json()["revision"] == 1
+            assert "SKILL.md" not in published.text and "content" not in published.text
+            assert (
+                await client.post(
+                    "/api/v1/skills/publish",
+                    headers=tokens["owner"],
+                    json={"expected_revision": 0, "name": "business-research"},
+                )
+            ).status_code == 409
+            assert (
+                await client.put(
+                    endpoint,
+                    headers=tokens["owner"],
+                    json={"expected_revision": 1, "names": ["../private"]},
+                )
+            ).status_code == 422
+            selected = await client.put(
+                endpoint,
+                headers=tokens["owner"],
+                json={"expected_revision": 1, "names": ["business-research"]},
+            )
+            assert selected.status_code == 200 and selected.json()["revision"] == 2
+            view = (await client.get(endpoint, headers=tokens["owner"])).json()
+            assert view["skills"][0]["reason"] == "mcp_unavailable"
+            async with factory() as db:
+                (await db.get(Agent, agent["id"])).owner_user_id = None
+                await db.commit()
+            for role in ("member", "viewer"):
+                assert (
+                    await client.get(endpoint, headers=tokens[role])
+                ).status_code == 200
+                assert (
+                    await client.put(
+                        endpoint,
+                        headers=tokens[role],
+                        json={"expected_revision": 2, "names": []},
+                    )
+                ).status_code == 403
+            cleared = await client.put(
+                endpoint,
+                headers=tokens["owner"],
+                json={"expected_revision": 2, "names": []},
+            )
+            assert cleared.status_code == 200 and cleared.json()["names"] == []
+
+    asyncio.run(scenario())
+
+
 def test_mcp_management_rbac_revisions_selection_and_safe_projection(platform):
     from app.db.schema import Agent
 
