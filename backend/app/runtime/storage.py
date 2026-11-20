@@ -10,7 +10,7 @@ HISTORY_MESSAGE_CHARS = 4096
 HISTORY_CHARS = 32768
 
 
-def _identity(parts):
+def storage_key(parts):
     if any(type(part) is not str or not part or len(part) > 128 for part in parts):
         raise ValueError("Runtime storage identity is unavailable")
     return hashlib.sha256(json.dumps(parts, ensure_ascii=True).encode()).hexdigest()
@@ -44,7 +44,7 @@ def runtime_location(data_dir: Path, request) -> RuntimeLocation:
         if request.user_id
         else ["anonymous", request.session_id]
     )
-    namespace = _identity([config.tenant_id, config.agent_id, *owner])
+    namespace = storage_key([config.tenant_id, config.agent_id, *owner])
     instance = private_directory(data_dir, "runtimes", "private-v1", namespace)
     workspace = private_directory(instance, "workspace")
     private_directory(instance, "sessions")

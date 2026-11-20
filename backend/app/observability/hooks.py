@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.registry import is_tool_error_result
+from nanobot.events import ContextCompactionEvent
 
 
 class ToolObservationHook(AgentHook):
@@ -57,3 +58,17 @@ class ToolExecutionObserver:
             raise
         finally:
             self._notify("tool_end", ticket, status)
+
+
+def context_recorder(trace, controller):
+    """Observe the native bus output callback; no second event queue or spans."""
+
+    def record(message):
+        try:
+            if isinstance(message.event, ContextCompactionEvent):
+                trace.context_compaction(message.event.phase)
+        except Exception:  # noqa: BLE001 - Observation cannot affect compaction.
+            with suppress(Exception):
+                controller.record_observer_failure()
+
+    return record

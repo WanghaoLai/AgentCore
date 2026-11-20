@@ -280,6 +280,35 @@ def test_update_failure_still_ends_existing_span():
     assert ended == [True]
 
 
+def test_native_compaction_recorder_is_fixed_bounded_and_fails_open(caplog):
+    from app.observability.hooks import context_recorder
+    from nanobot.events import ContextCompactionEvent
+
+    private = "PRIVATE-CONTEXT-ID-AND-ERROR"
+    trace = RunTrace(
+        Observability(
+            Settings(_env_file=None, observability_enabled=False), key="test"
+        ),
+        RunRequest("controlled", "session"),
+    )
+    failures = []
+    controller = SimpleNamespace(record_observer_failure=lambda: failures.append(True))
+    recorder = context_recorder(trace, controller)
+    for phase in ("started", "succeeded", "failed", "cancelled", private):
+        recorder(SimpleNamespace(event=ContextCompactionEvent(private, phase)))
+    assert len(trace.compactions) == 4 and private not in str(trace.compactions)
+    trace.finish("completed")
+    recorder(SimpleNamespace(event=ContextCompactionEvent(private, "started")))
+    assert trace.compactions["context_compactions_started"] == 1
+
+    def broken(_phase):
+        raise RuntimeError(private)
+
+    recorder = context_recorder(SimpleNamespace(context_compaction=broken), controller)
+    recorder(SimpleNamespace(event=ContextCompactionEvent(private, "started")))
+    assert failures == [True] and private not in caplog.text
+
+
 def test_optional_dependency_failure_does_not_break_startup(monkeypatch):
     import builtins
 
@@ -350,6 +379,10 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
                 "langfuse.observation.metadata.tool_blocked_policy": -1,
                 "langfuse.observation.metadata.tool_blocked_input": True,
                 "langfuse.observation.metadata.tool_blocked_secret": "private",
+                "langfuse.observation.metadata.context_compactions_started": 1,
+                "langfuse.observation.metadata.context_compactions_succeeded": 1,
+                "langfuse.observation.metadata.context_compactions_failed": -1,
+                "langfuse.observation.metadata.context_compactions_secret": "private",
             },
             start_time=1,
             end_time=2,
@@ -363,6 +396,8 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
             "langfuse.observation.type",
             "langfuse.observation.usage_details",
             "langfuse.observation.metadata.tool_blocked_loop",
+            "langfuse.observation.metadata.context_compactions_started",
+            "langfuse.observation.metadata.context_compactions_succeeded",
         }
         assert (
             next(

@@ -49,3 +49,11 @@ ToolExecutionAborted 是普通 RuntimeError 子类，通过明确的 except 分�
 未改写 retry、fallback 路由、Consolidator/Memory、主循环或客户端发送点；U3 没有实施。普通 RuntimeError 仍按原错误转换；只有已有的明确执行控制异常透传。raw chat / chat_stream、uncontrolled 方法及任意可信 Python 自行发送不作为受管业务 API；当前平台实际执行通过 retry-managed native safe-call，已检查所有 Provider 的覆盖/覆写点，只有 FallbackProvider 有额外 retry 装配。
 
 验证见 [Task 2.5](phase2-task2.5.md)：真实重试、fallback、收尾、摘要降级和受控 native child 的根预算，原生默认行为回归，以及开启 Harness 的 OTLP 基线。关闭 Harness 时不安装 interceptor；运行中已隔离 worker 不通过关开恢复。回滚须同时撤销本任务调用侧与原生接口，并恢复上一版指纹；不能单独删 setter 后以无预算方式继续执行。
+
+## Task 2.7：结构化工具结果的写盘失败回退
+
+2026-11-20，输入为 `061378c` 的固定快照，nanobot 指纹仍为 `053fd9d5e67d2e25e9245af957a1e8e39e575b2017668298af08a4398f5b83de`。仅修改 [agent/context_governance.py](../references/nanobot/nanobot/agent/context_governance.py) 的 ContextGovernor.normalize_tool_result.persist_text：在单个文本块的原生持久化调用处捕获普通异常，使用已有 truncate_text 回退，日志仅为固定文本。
+
+必要原因：旧的外围 catch 对 str 已会截断，但对多模态 list 直接返回 original_result，磁盘满时长文本块恢复为无界原文。平台只能从 native Hook 观察已完成结果，不能靠返回值替换该结果；另写平台压缩器会重复原生逻辑。因此将回退局限于原生单块函数，不改主循环、摘要算法、配对或正常的完整引用路径。合法 list 的文本块逐个回退，图片/其他块保持结构和原对象，输入不被原地修改；不对任意 list/dict 做 str。read_file 既有豁免和 max_chars<=0 的原生禁用语义保留，平台配置强制正上限。总块数、图像字节和未识别结构的外部工具输入限制仍由未来具体工具契约验收，不宣称此补丁提供通用对象内存沙箱。
+
+修改后仍为 2468 个跟踪文件，SHA-256 为 `a31dfe09c1487cf669c8ee86e6d23e985ec6f8d2adcd3e3ce7d0dbecded210fe`。Learn Claude Code/DeerFlow、许可证及版权不变。平台专项验证 str/list 写盘失败，多模态保留；受影响原生 8 组测试 **186 passed**，命令及其余结果见 [Task 2.7](phase2-task2.7.md)。回滚须同时恢复补丁、指纹和对应验收；不能仅改指纹掩盖源码差异。

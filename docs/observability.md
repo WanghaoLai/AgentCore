@@ -74,6 +74,8 @@ LANGFUSE_BASE_URL=http://localhost:3000
 
 2026-11-20 的 [Phase 2 收敛](phase2-convergence.md) 修正工具口径：Harness 启用时，仅实际进入 Tool.execute 才创建既有工具 Span，原生 before_execute_tool 不再创建该 Span；Registry 直调、并发、错误与取消同样覆盖。执行前拒绝仅在根 Span 导出 tool_blocked_policy/loop/input/budget/state 五种固定非负整数，不增加 Generation 或 usage。关闭 Harness 时保持原有原生生命周期 Hook。前端的 tool.started 仍是请求事实，具体“已拦截”状态待 Task 2.10；本地 Span 验收不等于远端 Langfuse 服务已验证。
 
+[Task 2.7](phase2-task2.7.md) 额外复用原生 ContextCompactionEvent，在已有根 Trace 上增加 context_compactions_started/succeeded/failed/cancelled 四种固定非负整数。平台独占 native MessageBus 的 outbound_recorder 仅观察 phase，不保留 ID、上下文、摘要或异常，不增加 Span/Generation/usage。观察故障不影响执行；观测关闭时仍执行上下文和预算检查。其余完整 Harness 追踪及前端事件仍属 Task 2.10/2.11。
+
 ```sh
 # 真实 SDK、本地受控 OpenAI/Anthropic 端点、内存采集器；默认不连接 Langfuse 服务
 .venv/bin/python scripts/observability_baseline.py --output .local/observability-baseline.json

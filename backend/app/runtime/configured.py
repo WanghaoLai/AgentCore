@@ -40,10 +40,10 @@ def resolved_key(config: RuntimeConfig) -> str:
     return ""
 
 
-def _sdk_config_data(config: RuntimeConfig) -> dict:
+def _sdk_config_data(config: RuntimeConfig, *, policy=None) -> dict:
     # This dictionary is private, in-memory SDK input. Never serialize or return it.
     key = resolved_key(config)
-    return {
+    data = {
         "agents": {
             "defaults": {
                 "model": config.model,
@@ -66,14 +66,25 @@ def _sdk_config_data(config: RuntimeConfig) -> dict:
         },
         "channels": {"show_reasoning": False},
     }
+    if policy is not None:
+        from nanobot.providers.base import CONTEXT_SAFETY_BUFFER
+
+        if config.max_tokens + CONTEXT_SAFETY_BUFFER >= policy.context_window_tokens:
+            raise ValueError("Model output leaves no usable context window")
+        data["agents"]["defaults"].update(
+            context_window_tokens=policy.context_window_tokens,
+            max_tool_result_chars=policy.max_tool_result_chars,
+            disabled_skills=list(policy.disabled_skills),
+        )
+    return data
 
 
-def sdk_config(config: RuntimeConfig, *, workspace=None, source=None):
+def sdk_config(config: RuntimeConfig, *, workspace=None, source=None, policy=None):
     from loguru import logger
     from nanobot.config.schema import Config
 
     logger.disable("nanobot")
-    result = Config.model_validate(_sdk_config_data(config))
+    result = Config.model_validate(_sdk_config_data(config, policy=policy))
     if workspace is not None:
         result.agents.defaults.workspace = str(workspace)
     if source is not None:
@@ -92,7 +103,12 @@ def build_bot(
     from nanobot.goal.assembly import install_goal
     from nanobot.providers.factory import make_provider
 
-    settings = sdk_config(config, workspace=workspace, source=source)
+    settings = sdk_config(
+        config,
+        workspace=workspace,
+        source=source,
+        policy=governance.controller.context.policy if governance else None,
+    )
     provider = make_provider(settings)
     owner = provider
     if resource_stack is not None:
@@ -134,6 +150,15 @@ def build_bot(
         governance.bind_commands(loop.commands.command_name)
         if governance.controller.context.policy.loop_detection:
             loop.register_runtime_context_provider(governance.loop_context)
+        if trace is not None and trace.span is not None:
+            try:
+                from app.observability.hooks import context_recorder
+
+                loop.bus.outbound_recorder = context_recorder(
+                    trace, governance.controller
+                )
+            except Exception:  # noqa: BLE001 - Optional context observation fails open.
+                governance.controller.record_observer_failure()
     return Nanobot(loop, config=settings)
 
 
@@ -288,6 +313,17 @@ class ConfiguredNanobotRuntime:
                         controller=controller,
                         governance=governance,
                     )
+                    if controller:
+                        from app.harness.knowledge import (
+                            read_shared_knowledge,
+                            shared_knowledge_provider,
+                        )
+
+                        knowledge = read_shared_knowledge(self.data_dir, config)
+                        if knowledge is not None:
+                            bot.runtime.add_context_provider(
+                                shared_knowledge_provider(knowledge, run.session_id)
+                            )
                     if run.visible_history:
                         with controller.activate() if controller else nullcontext():
                             if controller:

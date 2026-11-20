@@ -11,6 +11,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from time import perf_counter
 
 from app.observability.privacy import (
+    COMPACTION_PHASES,
     TOOL_BLOCK_REASONS,
     SafeExporter,
     alias,
@@ -134,6 +135,7 @@ class RunTrace:
         self.span = None
         self.tools = {}
         self.tool_blocks = {}
+        self.compactions = {}
         self.started = perf_counter()
         self.finished = False
         self.trace_id = None
@@ -241,6 +243,12 @@ class RunTrace:
         name = "tool_blocked_" + reason
         self.tool_blocks[name] = self.tool_blocks.get(name, 0) + 1
 
+    def context_compaction(self, phase):
+        if phase not in COMPACTION_PHASES or self.finished:
+            return
+        name = "context_compactions_" + phase
+        self.compactions[name] = self.compactions.get(name, 0) + 1
+
     @staticmethod
     def end_span(span, status, usage=None, duration_ms=None, *, metadata=None):
         if span is None:
@@ -314,7 +322,7 @@ class RunTrace:
             status,
             usage,
             int((perf_counter() - self.started) * 1000),
-            metadata=self.tool_blocks,
+            metadata={**self.tool_blocks, **self.compactions},
         )
         if self.trace_id:
             self.service.active.discard(int(self.trace_id, 16))

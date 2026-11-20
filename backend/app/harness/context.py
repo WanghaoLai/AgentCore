@@ -1,5 +1,6 @@
 """Immutable, payload-free identity and server configuration for one execution."""
 
+import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -19,6 +20,9 @@ class HarnessConfig(BaseModel):
 
     enabled: bool = False
     denied_tools: tuple[str, ...] = ()
+    context_window_tokens: int = Field(default=32768, ge=4096, le=2000000)
+    max_tool_result_chars: int = Field(default=16000, ge=512, le=65536)
+    disabled_skills: tuple[str, ...] = Field(default=(), max_length=128)
     loop_detection: bool = True
     loop_warn_after: int = Field(default=3, ge=2, le=14)
     loop_deny_after: int = Field(default=5, ge=3, le=15)
@@ -41,6 +45,18 @@ class HarnessConfig(BaseModel):
     def normalize_denied_tools(cls, value):
         # Settings JSON arrays become immutable tuples; element types stay strict.
         return tuple(value) if isinstance(value, list) else value
+
+    @field_validator("disabled_skills", mode="before")
+    @classmethod
+    def normalize_disabled_skills(cls, value):
+        return tuple(value) if isinstance(value, list) else value
+
+    @field_validator("disabled_skills")
+    @classmethod
+    def validate_disabled_skills(cls, value):
+        if any(not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) for name in value):
+            raise ValueError("Invalid disabled skill name")
+        return tuple(dict.fromkeys(value))
 
 
 @dataclass(frozen=True, slots=True)
