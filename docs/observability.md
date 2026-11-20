@@ -72,9 +72,9 @@ LANGFUSE_BASE_URL=http://localhost:3000
 
 主要实现为 `backend/app/observability/{service,privacy,hooks}.py`。生命周期接入 `main.py`，关联身份接入 `services/chat.py`、`runtime/types.py`，执行接入 `runtime/configured.py`、`runtime/adapters/nanobot.py`。观测模块没有业务表迁移，也没有修改前端产品流程。
 
-2026-11-20 的 [Phase 2 收敛](phase2-convergence.md) 修正工具口径：Harness 启用时，仅实际进入 Tool.execute 才创建既有工具 Span，原生 before_execute_tool 不再创建该 Span；Registry 直调、并发、错误与取消同样覆盖。执行前拒绝仅在根 Span 导出 tool_blocked_policy/loop/input/budget/state 五种固定非负整数，不增加 Generation 或 usage。关闭 Harness 时保持原有原生生命周期 Hook。前端的 tool.started 仍是请求事实，具体“已拦截”状态待 Task 2.10；本地 Span 验收不等于远端 Langfuse 服务已验证。
+2026-11-20 的 [Phase 2 收敛](phase2-convergence.md) 修正工具口径：Harness 启用时，仅实际进入 Tool.execute 才创建既有工具 Span，原生 before_execute_tool 不再创建该 Span；Registry 直调、并发、错误与取消同样覆盖。执行前拒绝仅在根 Span 导出 tool_blocked_policy/loop/input/budget/state 五种固定非负整数，不增加 Generation 或 usage。关闭 Harness 时保持原有原生生命周期 Hook。前端的 tool.started 仍是请求事实；后续 Task 2.10 已用独立版本化事实显示“已拦截”和实际执行；本地 Span 验收不等于远端 Langfuse 服务已验证。
 
-[Task 2.7](phase2-task2.7.md) 额外复用原生 ContextCompactionEvent，在已有根 Trace 上增加 context_compactions_started/succeeded/failed/cancelled 四种固定非负整数。平台独占 native MessageBus 的 outbound_recorder 仅观察 phase，不保留 ID、上下文、摘要或异常，不增加 Span/Generation/usage。观察故障不影响执行；观测关闭时仍执行上下文和预算检查。其余完整 Harness 追踪及前端事件仍属 Task 2.10/2.11。
+[Task 2.7](phase2-task2.7.md) 额外复用原生 ContextCompactionEvent，在已有根 Trace 上增加 context_compactions_started/succeeded/failed/cancelled 四种固定非负整数。平台独占 native MessageBus 的 outbound_recorder 仅观察 phase，不保留 ID、上下文、摘要或异常，不增加 Span/Generation/usage。观察故障不影响执行；观测关闭时仍执行上下文和预算检查。Task 2.10 已实现前端事实流，Task 2.11 的最终汇总与关联见下节。
 
 ```sh
 # 真实 SDK、本地受控 OpenAI/Anthropic 端点、内存采集器；默认不连接 Langfuse 服务
@@ -103,3 +103,19 @@ npm run format:check
 2026-11-19：后端 **147 项通过**，其中观测专项 17 项；前端 **63 项通过**（23 项流解析、40 项组件/状态测试），类型检查、生产构建、格式检查通过。`pip check`、三份参考源码指纹、Alembic schema 检查通过，未发现新增迁移操作。
 
 使用本地已有连接配置验证了真实 Langfuse 服务：鉴权、OTLP 接收、按合成 Trace ID 查询均通过；查询到 Agent 与 Generation 两条关联记录，输入输出为空且结束时间完整。全过程使用受控模型端点，未调用真实业务模型。基线脚本中的固定导出失败告警来自故障注入用例，是预期行为。
+
+
+## Task 2.11：Harness 追踪与计量
+
+2026-11-20，详见 [实施记录](phase2-task2.11.md) 和 [受控基线](baselines/phase2.11.json)。保留原根 Trace、原生 Generation、实际工具 Span；根仅追加最终预算/停止枚举、排队/执行/清理毫秒数、Loop 和清理事实 metadata，不新增 usage_details 或重复 Generation。报告/估算/预留 Token 分开解释，不能把根汇总、tool_blocked 与 Generation 用量重复相加。
+
+工具 Span 的 tool_call_id 与受管 UI 时间线的公开随机 ID 对应，scope_id/parent_scope_id 只接受 UUID；原生/provider 调用 ID 不导出。真实子 Agent 仍关闭，不能把父字段当作真实子任务验收。已完成 Trace 拒绝新 Span，已有悬挂记录继续按原逻辑结束。
+
+```sh
+# 默认仅本机受控模型、知识 MCP、内存与真实 OTLP HTTP 编码；不连接远端项目
+.venv/bin/python scripts/observability_baseline.py --harness --wire --output .local/harness-observability.json
+```
+
+该命令验证业务研究、预算拒绝、稳定失败循环、排队超时、并发、错误、取消、导出故障及关闭观测后的相同预算结果。21 个受控场景导出 58 个 Span，经本机 HTTP/protobuf 接收并核对层级和敏感 canary；知识研究为 3 Generation / 2 工具 / 39 报告 Token。它是观测与治理一致性证据，不是模型质量或生产性能结论。
+
+本轮未再次调用 --publish，远端服务的新字段入库与查询不声称已验收；上节 Phase 1.5 的远端结果是历史记录。持久观测开关、密钥和服务地址没有改动，真实远端验收可由管理员显式选择执行原 --publish 流程。

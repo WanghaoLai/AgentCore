@@ -590,7 +590,7 @@ async function chooseAgent(id: string) {
         </div>
         <div>
           <span>{{
-            latest?.budget ? "实际工具调用" : "过程记录"
+            latest?.budget ? "工具准入次数" : "过程记录"
           }}</span><strong>{{
             latest?.budget
               ? latest.budget.tool_calls + " 次"

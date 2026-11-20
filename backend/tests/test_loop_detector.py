@@ -591,7 +591,8 @@ def test_real_sdk_loop_stop_or_recovery_preserves_pairs_privacy_and_one_tool_spa
             def activate(self):
                 return nullcontext()
 
-            def tool_start(self, call_id):
+            def tool_start(self, call_id, public_call_id=None):
+                assert public_call_id == call_id
                 assert call_id not in self.started
                 self.started.append(call_id)
                 self.open.add(call_id)

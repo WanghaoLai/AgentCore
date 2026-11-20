@@ -8,6 +8,8 @@ from nanobot.agent.hook import AgentHook
 from nanobot.agent.tools.registry import is_tool_error_result
 from nanobot.events import ContextCompactionEvent
 
+from app.observability.privacy import identifier
+
 
 class ToolObservationHook(AgentHook):
     """Legacy path only; governed execution owns its own start and end."""
@@ -43,11 +45,11 @@ class ToolExecutionObserver:
     def blocked(self, reason):
         self._notify("tool_blocked", reason)
 
-    async def execute(self, invoke):
-        # A private invocation ID also covers direct calls with no native call_id
-        # and repeated provider IDs, without merging distinct executions.
-        ticket = uuid4().hex
-        self._notify("tool_start", ticket)
+    async def execute(self, invoke, *, public_call_id=None):
+        # Governed public IDs are per invocation. Direct calls get a local UUID;
+        # native/provider IDs never become exported correlation identifiers.
+        ticket = identifier(public_call_id) or uuid4().hex
+        self._notify("tool_start", ticket, ticket)
         status = "failed"
         try:
             result = await invoke()

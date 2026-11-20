@@ -199,6 +199,16 @@ def _tool_observer(trace, controller):
         return None
 
 
+def _harness_summary(trace, controller):
+    if trace is not None and controller is not None:
+        try:
+            trace.harness_summary(
+                controller.snapshot(), progress_dropped=controller.progress.dropped
+            )
+        except Exception:  # noqa: BLE001 - Export/summary never changes the outcome.
+            controller.record_observer_failure()
+
+
 class ConfiguredNanobotRuntime:
     """One worker, one admitted native run. No unbounded bot cache or global config inheritance."""
 
@@ -477,6 +487,7 @@ class ConfiguredNanobotRuntime:
             raise
         finally:
             if trace:
+                _harness_summary(trace, controller)
                 trace.finish(
                     controller.finish().state.value if controller else status, usage
                 )
@@ -550,5 +561,6 @@ class ConfiguredNanobotRuntime:
                 if outcome.reason.value in _HARNESS_STOP_REASONS:
                     terminal = RunEvent.stopped(request, outcome.reason.value)
             if trace:
+                _harness_summary(trace, controller)
                 trace.finish(status, usage)
         yield terminal

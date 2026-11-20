@@ -9,6 +9,8 @@ import logging
 import re
 from uuid import UUID
 
+from app.harness.controller import StopReason
+
 TOOL_BLOCK_REASONS = frozenset({"policy", "loop", "input", "budget", "state"})
 COMPACTION_PHASES = frozenset({"started", "succeeded", "failed", "cancelled"})
 NUMBERS = (
@@ -20,11 +22,52 @@ NUMBERS = (
         "mcp_configured",
         "mcp_connected",
         "mcp_failed",
+        "harness_enabled",
+        "model_attempts",
+        "tool_calls",
+        "budget_reported_tokens",
+        "budget_estimated_tokens",
+        "budget_reserved_tokens",
+        "budget_unknown_usage_calls",
+        "budget_active_reservations",
+        "queue_ms",
+        "execution_ms",
+        "cleanup_ms",
+        "loop_warnings",
+        "loop_denials",
+        "loop_hard_stops",
+        "loop_rejected_inputs",
+        "loop_unknown_outcomes",
+        "observer_failures",
+        "progress_dropped_events",
+        "cleanup_failed",
     }
     | {"tool_blocked_" + reason for reason in TOOL_BLOCK_REASONS}
     | {"context_compactions_" + phase for phase in COMPACTION_PHASES}
 )
 STATUSES = {"completed", "failed", "cancelled"}
+ENUMS = {
+    "status": STATUSES,
+    "stop_reason": {r.value for r in StopReason},
+    "native_stop_reason": {
+        "stop",
+        "length",
+        "tool_calls",
+        "max_iterations",
+        "end_turn",
+    },
+}
+IDENTIFIERS = {"scope_id", "parent_scope_id", "tool_call_id"}
+
+
+def safe_metadata(name, value):
+    if name in NUMBERS and type(value) is int and value >= 0:
+        return value
+    if name in ENUMS and isinstance(value, str) and value in ENUMS[name]:
+        return value
+    if name in IDENTIFIERS:
+        return identifier(value)
+    return None
 
 
 def alias(key: str, value: str) -> str:
@@ -44,16 +87,7 @@ def mask(*, data, **_kwargs):
     if not isinstance(data, dict):
         return None
     return {
-        k: v
-        for k, v in data.items()
-        if (
-            k in NUMBERS
-            and type(v) is int
-            and v >= 0
-            or k == "status"
-            and isinstance(v, str)
-            and v in STATUSES
-        )
+        k: clean for k, v in data.items() if (clean := safe_metadata(k, v)) is not None
     } or None
 
 
@@ -80,15 +114,11 @@ def sanitize_span(span, key):
             "langfuse.trace.metadata.tenant_id",
         } and (clean := identifier(value)):
             attrs[name] = clean
-        if name == "langfuse.observation.metadata." + suffix and (
-            suffix in NUMBERS
-            and type(value) is int
-            and value >= 0
-            or suffix == "status"
-            and isinstance(value, str)
-            and value in STATUSES
+        if (
+            name == "langfuse.observation.metadata." + suffix
+            and (clean := safe_metadata(suffix, value)) is not None
         ):
-            attrs[name] = value
+            attrs[name] = clean
     usage = source.get("langfuse.observation.usage_details")
     if usage:
         try:

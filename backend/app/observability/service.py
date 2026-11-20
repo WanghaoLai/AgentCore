@@ -137,6 +137,7 @@ class RunTrace:
         self.tool_blocks = {}
         self.compactions = {}
         self.mcp = {}
+        self.harness = {}
         self.started = perf_counter()
         self.finished = False
         self.trace_id = None
@@ -221,7 +222,7 @@ class RunTrace:
                 stack.close()
 
     def child(self, kind):
-        if self.span is None:
+        if self.span is None or self.finished:
             return None
         try:
             with self.activate():
@@ -231,9 +232,25 @@ class RunTrace:
         except Exception:
             return None
 
-    def tool_start(self, call_id):
+    def tool_start(self, call_id, public_call_id=None):
+        if self.finished:
+            return
         if call_id not in self.tools:
-            self.tools[call_id] = self.child("tool")
+            span = self.child("tool")
+            self.tools[call_id] = span
+            if span is not None:
+                from app.harness.controller import current_run_context
+
+                context = current_run_context()
+                metadata = {"tool_call_id": identifier(public_call_id)}
+                if context:
+                    metadata.update(
+                        scope_id=identifier(context.scope_id),
+                        parent_scope_id=identifier(context.parent_scope_id),
+                    )
+                metadata = {k: v for k, v in metadata.items() if v is not None}
+                if metadata:
+                    span.update(metadata=metadata)
 
     def tool_end(self, call_id, status="completed"):
         self.end_span(self.tools.pop(call_id, None), status)
@@ -286,8 +303,54 @@ class RunTrace:
             with suppress(Exception):
                 span.end()
 
+    def harness_summary(self, snapshot, *, progress_dropped=0):
+        """Final controller facts are metadata, never another billable generation."""
+        if self.finished or snapshot.outcome is None or self.harness:
+            return
+
+        def elapsed(begin, finish):
+            return (
+                max(0, int((finish - begin) * 1000))
+                if begin is not None and finish is not None
+                else 0
+            )
+
+        self.harness = {
+            "harness_enabled": 1,
+            "scope_id": snapshot.context.scope_id,
+            "parent_scope_id": snapshot.context.parent_scope_id,
+            "stop_reason": snapshot.outcome.reason.value,
+            "native_stop_reason": snapshot.outcome.native_stop_reason,
+            "queue_ms": elapsed(
+                snapshot.queued_at,
+                snapshot.started_at
+                if snapshot.started_at is not None
+                else snapshot.stopping_at,
+            ),
+            "execution_ms": elapsed(snapshot.started_at, snapshot.stopping_at),
+            "cleanup_ms": elapsed(snapshot.stopping_at, snapshot.finished_at),
+            "model_attempts": snapshot.budget.model_attempts,
+            "tool_calls": snapshot.budget.tool_calls,
+            "budget_reported_tokens": snapshot.budget.reported_tokens,
+            "budget_estimated_tokens": snapshot.budget.estimated_tokens,
+            "budget_reserved_tokens": snapshot.budget.reserved_tokens,
+            "budget_unknown_usage_calls": snapshot.budget.unknown_usage_calls,
+            "budget_active_reservations": snapshot.budget.active_reservations,
+            "loop_warnings": snapshot.loops.warnings,
+            "loop_denials": snapshot.loops.denials,
+            "loop_hard_stops": snapshot.loops.hard_stops,
+            "loop_rejected_inputs": snapshot.loops.rejected_inputs,
+            "loop_unknown_outcomes": snapshot.loops.unknown_outcomes,
+            "observer_failures": snapshot.lifecycle.observer_failures,
+            "progress_dropped_events": progress_dropped,
+            "cleanup_failed": int(snapshot.cleanup_failed),
+            "mcp_configured": snapshot.mcp.configured,
+            "mcp_connected": snapshot.mcp.connected,
+            "mcp_failed": snapshot.mcp.failed,
+        }
+
     def generation(self, record):
-        if self.span is None:
+        if self.span is None or self.finished:
             return
         try:
             import json
@@ -336,7 +399,12 @@ class RunTrace:
             status,
             usage,
             int((perf_counter() - self.started) * 1000),
-            metadata={**self.tool_blocks, **self.compactions, **self.mcp},
+            metadata={
+                **self.tool_blocks,
+                **self.compactions,
+                **self.mcp,
+                **self.harness,
+            },
         )
         if self.trace_id:
             self.service.active.discard(int(self.trace_id, 16))

@@ -405,6 +405,12 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
                 "langfuse.observation.metadata.mcp_connected": 1,
                 "langfuse.observation.metadata.mcp_failed": -1,
                 "langfuse.observation.metadata.mcp_secret": "private",
+                "langfuse.observation.metadata.model_attempts": 2,
+                "langfuse.observation.metadata.stop_reason": "loop_detected",
+                "langfuse.observation.metadata.scope_id": "d9093db6-98c9-43c8-99e3-20ed760509cf",
+                "langfuse.observation.metadata.tool_call_id": "private",
+                "langfuse.observation.metadata.native_stop_reason": "private",
+                "langfuse.observation.metadata.loop_warnings": True,
             },
             start_time=1,
             end_time=2,
@@ -422,6 +428,9 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
             "langfuse.observation.metadata.context_compactions_succeeded",
             "langfuse.observation.metadata.mcp_configured",
             "langfuse.observation.metadata.mcp_connected",
+            "langfuse.observation.metadata.model_attempts",
+            "langfuse.observation.metadata.stop_reason",
+            "langfuse.observation.metadata.scope_id",
         }
         assert (
             next(

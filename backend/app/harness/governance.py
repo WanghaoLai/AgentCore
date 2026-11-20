@@ -326,7 +326,12 @@ class ToolGovernance:
                 )
                 operation = lambda: tool.execute(**params)
                 if self._tool_observer is not None:
-                    return await self._tool_observer.execute(operation)
+                    return await self._tool_observer.execute(
+                        operation,
+                        public_call_id=progress_ticket.public_id
+                        if progress_ticket
+                        else None,
+                    )
                 return await operation()
 
             try:

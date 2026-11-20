@@ -25,6 +25,9 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 import uvicorn
 from app.api.streaming import event_stream
+from app.harness import HarnessConfig
+from app.harness.managers import MCPManager, MCPServerSpec
+from app.harness.skills import SkillManager
 from app.observability import Observability
 from app.observability.service import otlp_exporter
 from app.runtime import configured
@@ -59,6 +62,112 @@ class Collector:
         return True
 
 
+class WireCollector(Collector):
+    """Forward already-sanitized SDK spans through real local OTLP HTTP."""
+
+    def __init__(self):
+        super().__init__()
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+            Compression,
+            OTLPSpanExporter,
+        )
+
+        self.received = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                size = int(self.headers.get("Content-Length", "0"))
+                if not 0 < size <= 2097152 or len(owner.received) >= 128:
+                    self.send_error(413)
+                    return
+                owner.received.append(self.rfile.read(size))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.worker.start()
+        self.delegate = OTLPSpanExporter(
+            endpoint=f"http://127.0.0.1:{self.server.server_port}/v1/traces",
+            timeout=2,
+            compression=Compression.NoCompression,
+        )
+
+    def export(self, spans):
+        super().export(spans)
+        return self.delegate.export(spans)
+
+    def verify(self):
+        from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+            ExportTraceServiceRequest,
+        )
+
+        decoded = [
+            s
+            for body in self.received
+            for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+            for scope in resource.scope_spans
+            for s in scope.spans
+        ]
+        assert len(decoded) == len(self.spans) and decoded
+        assert {s.span_id for s in decoded} == {
+            s.context.span_id.to_bytes(8, "big") for s in self.spans
+        }
+        assert all(s.end_time_unix_nano >= s.start_time_unix_nano for s in decoded)
+        assert all(
+            b"PRIVATE-API-KEY" not in body
+            and b"reasoning-secret" not in body
+            and b"controlled-key" not in body
+            for body in self.received
+        )
+        roots = {}
+        for span in decoded:
+            values = {
+                a.key: a.value.string_value
+                if a.value.WhichOneof("value") == "string_value"
+                else a.value.int_value
+                for a in span.attributes
+            }
+            if values.get("langfuse.observation.type") == "agent":
+                roots[span.trace_id] = (span, values)
+        for span in decoded:
+            values = {
+                a.key: a.value.string_value
+                if a.value.WhichOneof("value") == "string_value"
+                else a.value.int_value
+                for a in span.attributes
+            }
+            if values.get("langfuse.observation.type") != "agent":
+                root, metadata = roots[span.trace_id]
+                assert span.parent_span_id == root.span_id
+                if values.get("langfuse.observation.type") == "tool" and metadata.get(
+                    "langfuse.observation.metadata.harness_enabled"
+                ):
+                    assert (
+                        values["langfuse.observation.metadata.scope_id"]
+                        == metadata["langfuse.observation.metadata.scope_id"]
+                    )
+                    assert values.get("langfuse.observation.metadata.tool_call_id")
+        return {
+            "status": "passed",
+            "spans": len(decoded),
+            "batches": len(self.received),
+        }
+
+    def close_wire(self):
+        self.delegate.shutdown()
+        self.server.shutdown()
+        self.server.server_close()
+        self.worker.join(timeout=2)
+
+
 class ControlledTool(Tool):
     name = "baseline_tool"
     description = "Safe test fixture; returns a constant without IO."
@@ -72,7 +181,7 @@ class ControlledTool(Tool):
         return ToolResult.error(PRIVATE) if fail else PRIVATE
 
 
-async def baseline(*, publish=False):
+async def baseline(*, publish=False, harness=False, wire=False):
     # Preserve real startup settings before synthetic credentials activate the
     # native SDK in this isolated process.
     actual_settings = Settings() if publish else None
@@ -141,7 +250,9 @@ async def baseline(*, publish=False):
                     "error": {"message": PRIVATE, "type": "invalid_request_error"}
                 },
             )
-        tool = "TOOL" in user and messages[-1]["role"] != "tool"
+        tool = "TOOL" in user and (
+            messages[-1]["role"] != "tool" or user.startswith("LOOP-TOOL")
+        )
         message = {"role": "assistant", "content": PRIVATE if not tool else None}
         baseline_tool = any(
             item["function"]["name"] == "baseline_tool"
@@ -150,7 +261,7 @@ async def baseline(*, publish=False):
         if tool:
             message["tool_calls"] = [
                 {
-                    "id": "private-tool-id",
+                    "id": "private-tool-id-" + str(len(received)),
                     "type": "function",
                     "function": {
                         "name": "baseline_tool" if baseline_tool else "message",
@@ -159,12 +270,47 @@ async def baseline(*, publish=False):
                             if baseline_tool
                             else {
                                 "content": PRIVATE
-                                + ("-FAIL" if "TOOL-ERROR" in user else "")
+                                + (
+                                    "-FAIL"
+                                    if "TOOL-ERROR" in user
+                                    or user.startswith("LOOP-TOOL")
+                                    else ""
+                                )
                             }
                         ),
                     },
                 }
             ]
+        if user.startswith("MCP-RESEARCH"):
+            assert "为事实附上工具实际返回的" in str(messages)
+            previous = (
+                json.loads(messages[-1]["content"])
+                if messages[-1]["role"] == "tool"
+                else None
+            )
+            raw = "get_document" if previous and "matches" in previous else "search"
+            tool = previous is None or "matches" in previous
+            message = {"role": "assistant", "content": None if tool else PRIVATE}
+            if tool:
+                name = next(
+                    t["function"]["name"]
+                    for t in payload["tools"]
+                    if t["function"]["name"].endswith("_" + raw)
+                )
+                args = (
+                    {"query": "Agent", "limit": 1}
+                    if raw == "search"
+                    else {"document_id": previous["matches"][0]["id"]}
+                )
+                message["tool_calls"] = [
+                    {
+                        "id": "controlled-" + str(len(received)),
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                ]
+            else:
+                assert "knowledge://" in previous["citation"]
         finish = "tool_calls" if tool else "stop"
         usage = {"prompt_tokens": 10, "completion_tokens": 3, "total_tokens": 13}
         common = {"id": "controlled", "created": 1, "model": "controlled-model"}
@@ -226,7 +372,7 @@ async def baseline(*, publish=False):
         )
     )
     task = asyncio.create_task(server.serve(sockets=[listener]))
-    collector = Collector()
+    collector = WireCollector() if wire else Collector()
     original_build = configured.build_bot
     rows = []
     observation = None
@@ -252,7 +398,9 @@ async def baseline(*, publish=False):
             )
             assert observation.client is not None
             runtime = configured.ConfiguredNanobotRuntime(
-                data, observability=observation
+                data,
+                observability=observation,
+                **({"harness": HarnessConfig(enabled=True)} if harness else {}),
             )
             governed_executions = []
 
@@ -322,13 +470,18 @@ async def baseline(*, publish=False):
                 assert len(roots) == 1, [
                     (s.name, dict(s.attributes)) for s in collector.spans
                 ]
-                assert len(generations) == (2 if "TOOL" in mode else 1), [
-                    (s.name, dict(s.attributes)) for s in spans
-                ]
-                expected_tools = int("TOOL" in mode and "DENIED" not in mode)
+                mcp_research = mode.startswith("MCP-RESEARCH")
+                assert len(generations) == (
+                    3 if mcp_research else 2 if "TOOL" in mode else 1
+                ), [(s.name, dict(s.attributes)) for s in spans]
+                expected_tools = (
+                    2 if mcp_research else int("TOOL" in mode and "DENIED" not in mode)
+                )
                 assert len(tools) == expected_tools
                 if runtime.harness.enabled:
-                    assert len(governed_executions) - before == expected_tools
+                    assert len(governed_executions) - before == (
+                        0 if mcp_research else expected_tools
+                    )
                 if tools:
                     assert tools[0].attributes[
                         "langfuse.observation.metadata.status"
@@ -340,6 +493,36 @@ async def baseline(*, publish=False):
                     assert counts.get("input", counts.get("input_tokens")) == 10, counts
                     assert counts.get("output", counts.get("output_tokens")) == 3
                 root = roots[0]
+                if runtime.harness.enabled:
+                    attrs = root.attributes
+                    prefix = "langfuse.observation.metadata."
+                    assert attrs[prefix + "model_attempts"] == len(generations)
+                    assert attrs[prefix + "tool_calls"] == len(tools)
+                    assert attrs[prefix + "budget_reported_tokens"] == 13 * len(
+                        generations
+                    )
+                    assert (
+                        attrs[prefix + "budget_estimated_tokens"]
+                        == attrs[prefix + "budget_active_reservations"]
+                        == 0
+                    )
+                    assert attrs[prefix + "stop_reason"] == "completed"
+                    assert "langfuse.observation.usage_details" not in attrs
+                    assert (
+                        sum(
+                            attrs[prefix + p]
+                            for p in ("queue_ms", "execution_ms", "cleanup_ms")
+                        )
+                        <= attrs[prefix + "duration_ms"] + 3
+                    )
+                    for tool_span in tools:
+                        assert (
+                            tool_span.attributes[prefix + "scope_id"]
+                            == attrs[prefix + "scope_id"]
+                        )
+                        assert tool_span.attributes.get(prefix + "tool_call_id")
+                    if mcp_research:
+                        assert attrs[prefix + "mcp_connected"] == 1
                 assert root.attributes.get(
                     "langfuse.observation.metadata.tool_blocked_policy", 0
                 ) == int("DENIED" in mode)
@@ -374,6 +557,18 @@ async def baseline(*, publish=False):
                         "tools": len(tools),
                         "total_tokens": 13 * len(generations),
                         "status": "completed",
+                        **(
+                            {
+                                "model_attempts": root.attributes[
+                                    "langfuse.observation.metadata.model_attempts"
+                                ],
+                                "budget_reported_tokens": root.attributes[
+                                    "langfuse.observation.metadata.budget_reported_tokens"
+                                ],
+                            }
+                            if runtime.harness.enabled
+                            else {}
+                        ),
                     }
                 )
 
@@ -404,6 +599,99 @@ async def baseline(*, publish=False):
             await asyncio.gather(
                 execute("CONCURRENT-A", True), execute("CONCURRENT-B", True)
             )
+            if runtime.harness.enabled:
+                manager = MCPManager(data)
+                revision, server_spec = manager.save(
+                    config.tenant_id,
+                    0,
+                    MCPServerSpec(
+                        name="knowledge",
+                        transport="knowledge",
+                        tools=["search", "get_document"],
+                    ),
+                )
+                revision = manager.select(
+                    config.tenant_id, config.agent_id, revision, (server_spec.id,)
+                )
+                skills = SkillManager(data)
+                revision, _ = skills.publish(
+                    config.tenant_id, revision, "business-research"
+                )
+                revision = skills.select(
+                    config.tenant_id, config.agent_id, revision, ("business-research",)
+                )
+                await execute("MCP-RESEARCH $business-research", True)
+                manager.select(
+                    config.tenant_id, config.agent_id, revision, (), skill_names=()
+                )
+                for mode, changes, expected_reason in (
+                    ("TOOL-BUDGET", {"max_model_attempts": 1}, "budget_exceeded"),
+                    ("LOOP-TOOL", {}, "loop_detected"),
+                    ("QUEUE-TIMEOUT", {"queue_timeout_s": 0.03}, "queue_timeout"),
+                ):
+                    policy = runtime.harness
+                    runtime.harness = policy.model_copy(update=changes)
+                    run = request(mode)
+                    locked = mode == "QUEUE-TIMEOUT"
+                    if locked:
+                        await runtime._lock.acquire()
+                    try:
+                        frames = [
+                            f async for f in event_stream(runtime, run, heartbeat=0.01)
+                        ]
+                        codes = [
+                            json.loads(line[6:])["data"].get("code")
+                            for frame in frames
+                            for line in frame.splitlines()
+                            if line.startswith("data: ")
+                            and '"type": "run.failed"' in line
+                        ]
+                        assert expected_reason in codes, (mode, codes)
+                    finally:
+                        if locked:
+                            runtime._lock.release()
+                        runtime.harness = policy
+                    await asyncio.to_thread(observation.client.flush)
+                    spans = [
+                        s
+                        for s in collector.spans
+                        if s.attributes.get("langfuse.trace.metadata.run_id")
+                        == run.run_id
+                    ]
+                    root = next(s for s in spans if s.name == "agentcore.agent")
+                    generations = [s for s in spans if s.name == "agentcore.generation"]
+                    tools = [s for s in spans if s.name == "agentcore.tool"]
+                    attrs, prefix = root.attributes, "langfuse.observation.metadata."
+                    assert attrs[prefix + "stop_reason"] == expected_reason
+                    assert attrs[prefix + "model_attempts"] == len(generations)
+                    assert attrs[prefix + "tool_calls"] == len(tools)
+                    assert attrs[prefix + "budget_reported_tokens"] == 13 * len(
+                        generations
+                    )
+                    if expected_reason == "loop_detected":
+                        assert (
+                            attrs[prefix + "loop_hard_stops"] == 1
+                            and attrs[prefix + "loop_warnings"] > 0
+                        )
+                    if locked:
+                        assert (
+                            not generations
+                            and not tools
+                            and attrs[prefix + "execution_ms"] == 0
+                        )
+                    rows.append(
+                        {
+                            "scenario": mode,
+                            "status": "failed",
+                            "stop_reason": expected_reason,
+                            "generations": len(generations),
+                            "tools": len(tools),
+                            "model_attempts": attrs[prefix + "model_attempts"],
+                            "budget_reported_tokens": attrs[
+                                prefix + "budget_reported_tokens"
+                            ],
+                        }
+                    )
             assert not trace.get_current_span().get_span_context().is_valid
             run = request("FAIL")
             try:
@@ -500,6 +788,32 @@ async def baseline(*, publish=False):
             rows.append(
                 {"scenario": "DISABLED", "status": "completed", "exported_spans": 0}
             )
+            if runtime.harness.enabled:
+                policy = runtime.harness
+                before_requests, before_tools = len(received), len(governed_executions)
+                runtime.harness = policy.model_copy(update={"max_model_attempts": 1})
+                try:
+                    frames = [
+                        f async for f in event_stream(runtime, request("TOOL-BUDGET"))
+                    ]
+                    assert '"code": "budget_exceeded"' in "".join(frames)
+                finally:
+                    runtime.harness = policy
+                await asyncio.to_thread(observation.client.flush)
+                assert len(collector.spans) == count
+                assert (
+                    len(received) - before_requests
+                    == len(governed_executions) - before_tools
+                    == 1
+                )
+                rows.append(
+                    {
+                        "scenario": "DISABLED-TOOL-BUDGET",
+                        "status": "failed",
+                        "stop_reason": "budget_exceeded",
+                        "exported_spans": 0,
+                    }
+                )
             exported = json.dumps(
                 [
                     {
@@ -607,6 +921,10 @@ async def baseline(*, publish=False):
                 "privacy_assertions": "passed",
                 "context_cleanup": "passed",
                 "langfuse_service": remote_result,
+                "harness_enabled": runtime.harness.enabled,
+                "local_otlp_wire": collector.verify()
+                if wire
+                else {"status": "not_requested"},
                 "source_sha256": hashlib.sha256(
                     b"".join(
                         path.read_bytes()
@@ -614,10 +932,12 @@ async def baseline(*, publish=False):
                             [
                                 *(ROOT / "backend/app/observability").glob("*.py"),
                                 *(ROOT / "backend/app/runtime").glob("*.py"),
+                                *(ROOT / "backend/app/harness").glob("*.py"),
                                 ROOT / "backend/app/runtime/adapters/nanobot.py",
                                 ROOT / "backend/app/main.py",
                                 ROOT / "backend/app/settings.py",
                                 ROOT / "backend/app/services/chat.py",
+                                ROOT / "scripts/observability_baseline.py",
                             ]
                         )
                     )
@@ -630,6 +950,8 @@ async def baseline(*, publish=False):
         configured.build_bot = original_build
         if observation:
             await observation.aclose()
+        if wire:
+            await asyncio.to_thread(collector.close_wire)
         server.should_exit = True
         await asyncio.wait_for(task, 5)
         listener.close()
@@ -639,12 +961,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path)
     parser.add_argument(
+        "--harness",
+        action="store_true",
+        help="Exercise the governed runtime and business MCP/Skill trace",
+    )
+    parser.add_argument(
+        "--wire",
+        action="store_true",
+        help="Verify actual sanitized OTLP HTTP bytes against a local receiver",
+    )
+    parser.add_argument(
         "--publish",
         action="store_true",
         help="Publish only sanitized fixture spans to configured Langfuse; verify ingestion",
     )
     args = parser.parse_args()
-    report = asyncio.run(baseline(publish=args.publish))
+    report = asyncio.run(
+        baseline(publish=args.publish, harness=args.harness, wire=args.wire)
+    )
     encoded = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
