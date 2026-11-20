@@ -512,7 +512,7 @@ def test_tool_observation_construction_failure_keeps_harness_and_business_result
         incoming, run = active_run()
         captured = []
 
-        def broken(trace):
+        def broken(trace, **kwargs):
             raise RuntimeError(PRIVATE)
 
         class Bot:
@@ -525,11 +525,13 @@ def test_tool_observation_construction_failure_keeps_harness_and_business_result
                 await composite.on_finally(context)
                 return RunResult(content="safe-final")
 
-        monkeypatch.setattr(telemetry, "ToolObservationHook", broken)
+        monkeypatch.setattr(telemetry, "ToolExecutionObserver", broken)
         trace = SimpleNamespace(span=object(), activate=nullcontext)
         from app.harness.governance import ToolGovernance
 
-        governance = ToolGovernance(run)
+        governance = ToolGovernance(
+            run, tool_observer=configured._tool_observer(trace, run)
+        )
         governance.bind_commands(lambda text: None)
         result = await NanobotRuntimeAdapter(
             Bot(), controller=run, trace=trace, governance=governance

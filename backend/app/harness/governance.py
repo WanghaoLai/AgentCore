@@ -49,8 +49,9 @@ class NativeCommandDenied(ToolExecutionAborted):
 class ToolGovernance:
     """One root run's fail-closed policy; no raw Tool proxies or second registry."""
 
-    def __init__(self, controller: RunController):
+    def __init__(self, controller: RunController, *, tool_observer=None):
         self.controller = controller
+        self._tool_observer = tool_observer
         self._command_name: Callable[[str], str | None] | None = None
 
     def bind_commands(self, command_name: Callable[[str], str | None]) -> None:
@@ -143,10 +144,13 @@ class ToolGovernance:
         try:
             allowed = self._allowed(tool, params)
         except ToolExecutionAborted:
+            self._blocked("state")
             raise
         except Exception:  # noqa: BLE001 - Policy failure cannot become permission.
+            self._blocked("state")
             self._unavailable()
         if not allowed:
+            self._blocked("policy")
             return ToolResult.error(
                 "Tool is not available for this run", error_code="policy_denied"
             )
@@ -158,29 +162,43 @@ class ToolGovernance:
                 read_only=bool(tool.read_only),
             )
         except FingerprintLimitError:
+            self._blocked("input")
             return ToolResult.error(
                 "Tool arguments exceed loop detection bounds",
                 error_code="loop_input_rejected",
             )
         except Exception:  # noqa: BLE001 - Required detector failures must close admission.
+            self._blocked("state")
             self._unavailable()
         if admission.action == LoopAction.STOP:
+            self._blocked("loop")
             self.controller.record_stop(StopReason.LOOP_DETECTED)
             raise LoopExecutionError()
         if admission.action == LoopAction.DENY:
+            self._blocked("loop")
             return ToolResult.error(_LOOP_DENIED, error_code="loop_call_denied")
         try:
             try:
                 reservation, _ = self.controller.budget.reserve("tool")
             except BudgetLimitError as error:
+                self._blocked("budget")
                 self._budget_failure(error)
             except Exception:  # noqa: BLE001 - Reservation is required execution control.
+                self._blocked("state")
                 self._budget_failure(BudgetLimitError("execution_failed"))
+            entered = False
+
+            async def invoke_tool():
+                nonlocal entered
+                entered = True
+                operation = lambda: tool.execute(**params)
+                if self._tool_observer is not None:
+                    return await self._tool_observer.execute(operation)
+                return await operation()
+
             try:
                 try:
-                    result = await self.controller.resources.execute(
-                        lambda: tool.execute(**params)
-                    )
+                    result = await self.controller.resources.execute(invoke_tool)
                 except (BudgetLimitError, ToolExecutionAborted, ExecutionControlError):
                     raise
                 except Exception as error:
@@ -213,11 +231,17 @@ class ToolGovernance:
                     )
                 return result
             except BudgetLimitError as error:
+                if not entered:
+                    self._blocked("budget")
                 self._budget_failure(error)
             finally:
                 self._settle(reservation)
         finally:
             self.controller.loops.abandon(admission.ticket)
+
+    def _blocked(self, reason):
+        if self._tool_observer is not None:
+            self._tool_observer.blocked(reason)
 
     def _loop_complete(self, ticket, outcome, **classification):
         try:

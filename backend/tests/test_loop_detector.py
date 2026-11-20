@@ -586,6 +586,7 @@ def test_real_sdk_loop_stop_or_recovery_preserves_pairs_privacy_and_one_tool_spa
             def __init__(self):
                 self.started, self.ended, self.open = [], [], set()
                 self.finished = []
+                self.blocked = []
 
             def activate(self):
                 return nullcontext()
@@ -599,6 +600,9 @@ def test_real_sdk_loop_stop_or_recovery_preserves_pairs_privacy_and_one_tool_spa
                 assert call_id in self.open
                 self.open.remove(call_id)
                 self.ended.append(call_id)
+
+            def tool_blocked(self, reason):
+                self.blocked.append(reason)
 
             def finish(self, status, usage):
                 assert created[0].closed
@@ -650,7 +654,9 @@ def test_real_sdk_loop_stop_or_recovery_preserves_pairs_privacy_and_one_tool_spa
             0 if recover else 1
         )
         assert snapshot.loops.pending_calls == snapshot.loops.history_entries == 0
-        assert len(trace.started) == len(trace.ended) == (3 if recover else 8)
+        assert len(trace.started) == len(trace.ended) == len(executed)
+        assert trace.blocked == ([] if recover else ["loop"] * 3)
+        assert not trace.open
         assert trace.finished == ["completed" if recover else "failed"]
         assert not runtime._lock.locked() and runtime._quarantine is None
         assert any(warnings_seen)

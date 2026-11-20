@@ -10,7 +10,13 @@ import threading
 from contextlib import ExitStack, contextmanager, suppress
 from time import perf_counter
 
-from app.observability.privacy import SafeExporter, alias, identifier, mask
+from app.observability.privacy import (
+    TOOL_BLOCK_REASONS,
+    SafeExporter,
+    alias,
+    identifier,
+    mask,
+)
 from app.runtime.privacy import public_usage
 
 logger = logging.getLogger(__name__)
@@ -127,6 +133,7 @@ class RunTrace:
         self.service, self.request = service, request
         self.span = None
         self.tools = {}
+        self.tool_blocks = {}
         self.started = perf_counter()
         self.finished = False
         self.trace_id = None
@@ -228,12 +235,22 @@ class RunTrace:
     def tool_end(self, call_id, status="completed"):
         self.end_span(self.tools.pop(call_id, None), status)
 
+    def tool_blocked(self, reason):
+        if reason not in TOOL_BLOCK_REASONS or self.finished:
+            return
+        name = "tool_blocked_" + reason
+        self.tool_blocks[name] = self.tool_blocks.get(name, 0) + 1
+
     @staticmethod
-    def end_span(span, status, usage=None, duration_ms=None):
+    def end_span(span, status, usage=None, duration_ms=None, *, metadata=None):
         if span is None:
             return
         try:
-            metadata = {"status": status, **(public_usage(usage) or {})}
+            metadata = {
+                **(metadata or {}),
+                "status": status,
+                **(public_usage(usage) or {}),
+            }
             if duration_ms is not None:
                 metadata["duration_ms"] = duration_ms
             span.update(
@@ -293,7 +310,11 @@ class RunTrace:
                 except Exception:
                     pass
         self.end_span(
-            self.span, status, usage, int((perf_counter() - self.started) * 1000)
+            self.span,
+            status,
+            usage,
+            int((perf_counter() - self.started) * 1000),
+            metadata=self.tool_blocks,
         )
         if self.trace_id:
             self.service.active.discard(int(self.trace_id, 16))

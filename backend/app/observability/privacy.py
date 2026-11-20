@@ -9,7 +9,10 @@ import logging
 import re
 from uuid import UUID
 
-NUMBERS = {"duration_ms", "input_tokens", "output_tokens", "total_tokens"}
+TOOL_BLOCK_REASONS = frozenset({"policy", "loop", "input", "budget", "state"})
+NUMBERS = {"duration_ms", "input_tokens", "output_tokens", "total_tokens"} | {
+    "tool_blocked_" + reason for reason in TOOL_BLOCK_REASONS
+}
 STATUSES = {"completed", "failed", "cancelled"}
 
 

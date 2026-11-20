@@ -30,21 +30,21 @@ Task 2.5 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L28) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
 | A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L42) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
 | A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L84) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L202) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
-| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L167) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L216) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L171) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
-| A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L6) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
-| A10 | [backend/app/observability/service.py](../backend/app/observability/service.py#L165) | `RunTrace.activate` | 上下文同 Task 进入退出，SDK create_task 继承。 |
-| A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L276) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
-| A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L46) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
+| A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L11) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
+| A10 | [backend/app/observability/service.py](../backend/app/observability/service.py#L172) | `RunTrace.activate` | 上下文同 Task 进入退出，SDK create_task 继承。 |
+| A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L293) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
+| A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L49) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
 | A13 | [backend/app/services/resources.py](../backend/app/services/resources.py#L64) | `resource` | ChatSession 按 user_id 过滤；Agent/Model 按租户及共享/所有者过滤。 |
 | A14 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L49) | `ToolGovernance` | Task 2.4：受管执行入口的每 run 策略。 |
-| A15 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L84) | `NanobotRuntimeAdapter._check_input` | Task 2.4：SDK 前命令准入及必要对象校验。 |
+| A15 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L88) | `NanobotRuntimeAdapter._check_input` | Task 2.4：SDK 前命令准入及必要对象校验。 |
 | A16 | [backend/app/harness/budget.py](../backend/app/harness/budget.py#L30) | `BudgetLedger` | Task 2.5：根共享预留和幂等结算。 |
 | A17 | [backend/app/harness/resources.py](../backend/app/harness/resources.py#L30) | `RunResources` | Task 2.5：等待期限与资源所有权。 |
 | A18 | [backend/app/harness/loops.py](../backend/app/harness/loops.py#L137) | `LoopDetector` | Task 2.6：scope 证据、分级控制及有界私密指纹。 |
-| A19 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L96) | `ToolGovernance.loop_context` | Task 2.6：固定策略经原生 context provider 投递，动态告警走 ToolResult。 |
+| A19 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L97) | `ToolGovernance.loop_context` | Task 2.6：固定策略经原生 context provider 投递，动态告警走 ToolResult。 |
 | N01 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L145) | `Nanobot.run` | 公开 hooks/attributes；capture 后调用 process_direct。 |
 | N02 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L206) | `Nanobot.run_streamed` | 创建流式后台 Task 与 RunStream。 |
 | N03 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L91) | `Nanobot.from_config` | 原生完整装配含 MCPProvider，与平台 build_bot 不同。 |

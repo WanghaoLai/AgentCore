@@ -66,7 +66,11 @@ class NanobotRuntimeAdapter:
 
     def _hook_kwargs(self):
         hooks = []
-        if self.trace is not None and self.trace.span is not None:
+        if (
+            self.governance is None
+            and self.trace is not None
+            and self.trace.span is not None
+        ):
             try:
                 from app.observability.hooks import ToolObservationHook
 

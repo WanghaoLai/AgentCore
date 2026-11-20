@@ -254,6 +254,7 @@ async def baseline(*, publish=False):
             runtime = configured.ConfiguredNanobotRuntime(
                 data, observability=observation
             )
+            governed_executions = []
 
             def build(*args, **kwargs):
                 bot = original_build(*args, **kwargs)
@@ -263,6 +264,7 @@ async def baseline(*, publish=False):
                     # Controlled IO body on the real admitted native type. Avoid
                     # real message delivery suppressing the ordinary SDK reply.
                     async def execute(content, **kwargs):
+                        governed_executions.append(True)
                         return (
                             ToolResult.error(PRIVATE)
                             if content.endswith("-FAIL")
@@ -292,6 +294,7 @@ async def baseline(*, publish=False):
 
             async def execute(mode, stream=False):
                 run = request(mode)
+                before = len(governed_executions)
                 start = time.perf_counter()
                 if stream:
                     frames = [
@@ -322,7 +325,10 @@ async def baseline(*, publish=False):
                 assert len(generations) == (2 if "TOOL" in mode else 1), [
                     (s.name, dict(s.attributes)) for s in spans
                 ]
-                assert len(tools) == (1 if "TOOL" in mode else 0)
+                expected_tools = int("TOOL" in mode and "DENIED" not in mode)
+                assert len(tools) == expected_tools
+                if runtime.harness.enabled:
+                    assert len(governed_executions) - before == expected_tools
                 if tools:
                     assert tools[0].attributes[
                         "langfuse.observation.metadata.status"
@@ -334,6 +340,9 @@ async def baseline(*, publish=False):
                     assert counts.get("input", counts.get("input_tokens")) == 10, counts
                     assert counts.get("output", counts.get("output_tokens")) == 3
                 root = roots[0]
+                assert root.attributes.get(
+                    "langfuse.observation.metadata.tool_blocked_policy", 0
+                ) == int("DENIED" in mode)
                 assert root.attributes["session.id"] == run.session_id
                 assert (
                     root.attributes["langfuse.trace.metadata.agent_id"]
@@ -373,6 +382,15 @@ async def baseline(*, publish=False):
             await execute("TOOL", True)
             await execute("TOOL-NORMAL")
             await execute("TOOL-ERROR", True)
+            if runtime.harness.enabled:
+                original_policy = runtime.harness
+                try:
+                    runtime.harness = original_policy.model_copy(
+                        update={"denied_tools": ("message",)}
+                    )
+                    await execute("TOOL-DENIED", True)
+                finally:
+                    runtime.harness = original_policy
             openai_config = config
             config = replace(
                 config,

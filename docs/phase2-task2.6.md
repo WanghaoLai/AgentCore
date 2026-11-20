@@ -2,6 +2,8 @@
 
 状态：**已实现，实际验证见第 8 节，待用户审查**。依据用户“完成 Task 2.6”授权，继承 [Task 2.4](phase2-task2.4.md) 的工具准入和 [Task 2.5](phase2-task2.5.md) 的根预算/期限。本任务不开放新工具、真实子 Agent 或 MCP，不进入 Task 2.7。
 
+2026-11-20 收敛：已完成本地业务库迁移和真实启动验收，工具观测现按 5 次实际执行/5 个工具 Span/3 次拦截验收，见 [收敛记录](phase2-convergence.md)。下文第 8 节保留本任务当时的 8 个尝试 Span 历史口径与测试数字。
+
 ## 1. 开发前确认与方案
 
 已核对本地固定源码：nanobot [tools/execution.py](../references/nanobot/nanobot/agent/tools/execution.py) 在已准备工具执行前有外部查询重复防护，执行后有 workspace/SSRF 分类与升级提示；[runtime.py](../references/nanobot/nanobot/utils/runtime.py) 没有跨通用工具的结果停滞检测。既有防护保持原样，不重复实现 URL/路径规则。

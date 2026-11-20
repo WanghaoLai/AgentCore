@@ -1,9 +1,16 @@
-"""Only consume native tool lifecycle, never inspect arguments/results/errors."""
+"""Optional tool observation; payloads never leave the execution boundary."""
+
+import asyncio
+from contextlib import suppress
+from uuid import uuid4
 
 from nanobot.agent.hook import AgentHook
+from nanobot.agent.tools.registry import is_tool_error_result
 
 
 class ToolObservationHook(AgentHook):
+    """Legacy path only; governed execution owns its own start and end."""
+
     def __init__(self, trace):
         super().__init__()
         self.trace = trace
@@ -16,3 +23,37 @@ class ToolObservationHook(AgentHook):
 
     async def on_execute_tool_error(self, context, tool_call, tool, params, error):
         self.trace.tool_end(tool_call.id, "failed")
+
+
+class ToolExecutionObserver:
+    """Wrap an admitted Tool.execute, including direct Registry calls."""
+
+    def __init__(self, trace, *, on_failure=lambda: None):
+        self.trace = trace
+        self.on_failure = on_failure
+
+    def _notify(self, method, *args):
+        try:
+            getattr(self.trace, method)(*args)
+        except Exception:  # noqa: BLE001 - Telemetry never determines permission.
+            with suppress(Exception):
+                self.on_failure()
+
+    def blocked(self, reason):
+        self._notify("tool_blocked", reason)
+
+    async def execute(self, invoke):
+        # A private invocation ID also covers direct calls with no native call_id
+        # and repeated provider IDs, without merging distinct executions.
+        ticket = uuid4().hex
+        self._notify("tool_start", ticket)
+        status = "failed"
+        try:
+            result = await invoke()
+            status = "failed" if is_tool_error_result(result) else "completed"
+            return result
+        except asyncio.CancelledError:
+            status = "cancelled"
+            raise
+        finally:
+            self._notify("tool_end", ticket, status)

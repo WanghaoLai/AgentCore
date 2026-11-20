@@ -346,6 +346,10 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
                 "langfuse.observation.input": "private",
                 "langfuse.observation.output": "private",
                 "langfuse.observation.usage_details": '{"input":10,"output":3}',
+                "langfuse.observation.metadata.tool_blocked_loop": 3,
+                "langfuse.observation.metadata.tool_blocked_policy": -1,
+                "langfuse.observation.metadata.tool_blocked_input": True,
+                "langfuse.observation.metadata.tool_blocked_secret": "private",
             },
             start_time=1,
             end_time=2,
@@ -358,7 +362,16 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
         assert {attr.key for attr in span.attributes} == {
             "langfuse.observation.type",
             "langfuse.observation.usage_details",
+            "langfuse.observation.metadata.tool_blocked_loop",
         }
+        assert (
+            next(
+                attr.value.int_value
+                for attr in span.attributes
+                if attr.key == "langfuse.observation.metadata.tool_blocked_loop"
+            )
+            == 3
+        )
     finally:
         exporter.shutdown()
         server.shutdown()

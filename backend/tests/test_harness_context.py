@@ -801,7 +801,7 @@ def test_real_observability_wire_baseline_also_passes_with_harness_enabled():
             assert report["context_cleanup"] == "passed"
             assert {row["scenario"] for row in report["scenarios"]} >= {
                 "NORMAL", "SSE", "TOOL", "ANTHROPIC", "ANTHROPIC-SSE",
-                "FAIL", "DISCONNECT", "EXPORT-FAIL", "DISABLED",
+                "FAIL", "DISCONNECT", "EXPORT-FAIL", "DISABLED", "TOOL-DENIED",
             }
         """
     )

@@ -25,7 +25,29 @@
 
 ## 2. 工具 Span 口径
 
-待本步骤完成后记录实际修改和验证结果。
+### 范围与方案
+
+当前 [ToolObservationHook](../backend/app/observability/hooks.py) 在 before_execute_tool 开 Span，早于治理准入。Task 2.6 旧测试实际执行 5 次、Span 8 个，反映的是调用尝试口径。目标是每次真实 Tool.execute 一个 Span；执行前拒绝仅记录固定计数，不新增工具 Span、Generation、token 统计或前端事件。
+
+修改 governance.py、configured.py、runtime adapter、现有 observability/hooks.py/service.py/privacy.py，增加 [工具执行观测专项](../backend/tests/test_tool_execution_observation.py)，更新 SDK/Hook/导出测试、本机观测 baseline、审查锚点和本记录。原生三个参考项目无修改，无新依赖或迁移。
+
+必要控制仍在治理入口。可选 ToolExecutionObserver 在 RunResources 真正调用执行闭包时包住原始工具，起止复用已有 RunTrace.tool_start/tool_end。没有 Hook 总线或第二套 Span 管理器；legacy/HARNESS=false 保留原 ToolObservationHook。治理模式不再安装该旧 Hook，避免一条调用双重起止。Registry 直调同样被覆盖，无 native call_id 或 provider ID 重复时也为每次实际执行分配私有独立标识。
+
+普通返回/ToolResult.error/异常/取消均由 wrapper 在 finally 关闭原有 Span；状态分类复用真实 native is_tool_error_result。观测构造/回调故障计入已有 observer_failures，不输出异常正文，不取消授权或改变工具返回；资源 owner 仍能结束残余 Span，迟到结束不创建第二个 Span。取消不响应的物理工作仍按 Task 2.5 保留资源所有权，不把观测结束当作强杀成功。
+
+治理入口执行前拒绝只在根 Span 保存五种非负计数：tool_blocked_policy、tool_blocked_loop、tool_blocked_input、tool_blocked_budget、tool_blocked_state。loop 包括软拒绝和硬停止；预算已预留、但执行等待再次发现期限耗尽时也不创建工具 Span。原生参数验证在治理之前失败的调用不伪装成治理拒绝，不保证这五个字段统计所有模型请求。预算中的获准尝试也不等于实际进入工具体的次数。
+
+白名单仅扩展上述固定整数，不导出工具名、参数、输出、异常、调用 ID 或任意 reason 字符串。观测关闭不改变必要治理行为。尚未实现 Task 2.10 的 blocked 前端状态及 Task 2.11 的完整 Harness 追踪增强。
+
+### 验证
+
+新增专项覆盖 Registry 直调的成功/结构化错误/异常、五种执行前拒绝、并发重复/缺失 ID、取消、预留后执行前期限耗尽、owner 结束后迟到回调，以及观测方法抛错的成功/异常/取消语义。
+
+真实 SDK 同步/流式测试现断言：循环场景 5 次实际执行 = 5 个已关闭 Span，另有 3 次 loop 拦截；告警恢复场景仍为 3 次实际执行/3 个 Span。真实 Langfuse 本机 baseline 增加 TOOL-DENIED：工具体执行 0 次、工具 Span 0 个，根 Span 导出 tool_blocked_policy=1，Generation 和 usage 口径保持。OTLP 序列化/本机 HTTP 收集验证固定整数可见，而负数、布尔、任意 key 和敏感 canary 不可见。
+
+本步骤最终验证：工具执行观测专项 **15 passed**；与 Loop/Hook 合计 **88 passed**；观测/真实 Langfuse baseline/本机 OTLP 联合 **18 passed**；启用 MySQL/浏览器的全量后端 **630 passed，0 skipped**；前端 **23 Node + 40 Vitest passed**，构建和格式检查通过；Ruff lint/本步骤 12 个 Python 文件格式、源码锚点/文档链接、三份上游指纹和 git diff --check 均通过。新增 15 项包含在 630 项中，不重复相加。原生源码没有变化，本步骤未重跑上一轮的 439 项原生回归，也不将其冒充本轮新结果。
+
+专项开发时发现原生错误分类函数位于 tools.registry 而非 tools.base，已依据固定源码修正导入并重跑，未添加或伪造 SDK 接口。
 
 ## 3. 后续验收门
 

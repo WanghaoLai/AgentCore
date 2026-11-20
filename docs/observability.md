@@ -70,7 +70,9 @@ LANGFUSE_BASE_URL=http://localhost:3000
 
 ## 文件与验收
 
-主要实现为 `backend/app/observability/{service,privacy,hooks}.py`。生命周期接入 `main.py`，关联身份接入 `services/chat.py`、`runtime/types.py`，执行接入 `runtime/configured.py`、`runtime/adapters/nanobot.py`。没有业务表迁移，也没有修改前端产品流程。
+主要实现为 `backend/app/observability/{service,privacy,hooks}.py`。生命周期接入 `main.py`，关联身份接入 `services/chat.py`、`runtime/types.py`，执行接入 `runtime/configured.py`、`runtime/adapters/nanobot.py`。观测模块没有业务表迁移，也没有修改前端产品流程。
+
+2026-11-20 的 [Phase 2 收敛](phase2-convergence.md) 修正工具口径：Harness 启用时，仅实际进入 Tool.execute 才创建既有工具 Span，原生 before_execute_tool 不再创建该 Span；Registry 直调、并发、错误与取消同样覆盖。执行前拒绝仅在根 Span 导出 tool_blocked_policy/loop/input/budget/state 五种固定非负整数，不增加 Generation 或 usage。关闭 Harness 时保持原有原生生命周期 Hook。前端的 tool.started 仍是请求事实，具体“已拦截”状态待 Task 2.10；本地 Span 验收不等于远端 Langfuse 服务已验证。
 
 ```sh
 # 真实 SDK、本地受控 OpenAI/Anthropic 端点、内存采集器；默认不连接 Langfuse 服务

@@ -136,6 +136,20 @@ def build_bot(
     return Nanobot(loop, config=settings)
 
 
+def _tool_observer(trace, controller):
+    if trace is None or trace.span is None:
+        return None
+    try:
+        from app.observability.hooks import ToolExecutionObserver
+
+        return ToolExecutionObserver(
+            trace, on_failure=controller.record_observer_failure
+        )
+    except Exception:  # noqa: BLE001 - Optional observation must fail open.
+        controller.record_observer_failure()
+        return None
+
+
 class ConfiguredNanobotRuntime:
     """One worker, one admitted native run. No unbounded bot cache or global config inheritance."""
 
@@ -217,7 +231,9 @@ class ConfiguredNanobotRuntime:
                     if controller:
                         from app.harness.governance import ToolGovernance
 
-                        governance = ToolGovernance(controller)
+                        governance = ToolGovernance(
+                            controller, tool_observer=_tool_observer(trace, controller)
+                        )
                     # Identifiers are server-selected database UUIDs.
                     instance = (
                         self.data_dir / "runtimes" / config.tenant_id / config.agent_id
