@@ -421,7 +421,10 @@ def test_real_sdk_command_admission_prevents_history_model_and_background_effect
     asyncio.run(scenario())
 
 
-def test_mcp_identity_reconnect_refresh_and_cleanup_survive_governed_registry():
+@pytest.mark.parametrize("loop_detection", [False, True])
+def test_mcp_identity_reconnect_refresh_and_cleanup_survive_governed_registry(
+    loop_detection,
+):
     from mcp.types import Prompt, Resource
     from mcp.types import Tool as Definition
     from nanobot.agent.tools.mcp import (
@@ -434,7 +437,9 @@ def test_mcp_identity_reconnect_refresh_and_cleanup_survive_governed_registry():
     from nanobot.config.schema import MCPServerConfig
 
     async def scenario():
-        with admitted() as (_, _, governance):
+        with admitted(
+            policy=HarnessConfig(enabled=True, loop_detection=loop_detection)
+        ) as (_, _, governance):
             registry = governance.registry()
             server = "s" * 80
             raw = MCPToolWrapper(
@@ -491,11 +496,14 @@ def test_mcp_identity_reconnect_refresh_and_cleanup_survive_governed_registry():
 
 
 @pytest.mark.parametrize("method", ["spawn", "run_inline"])
+@pytest.mark.parametrize("loop_detection", [False, True])
 def test_native_child_registry_factory_is_governed_and_spawn_allocates_nothing(
-    tmp_path, method
+    tmp_path, method, loop_detection
 ):
     async def scenario():
-        with admitted() as (_, run, _):
+        with admitted(
+            policy=HarnessConfig(enabled=True, loop_detection=loop_detection)
+        ) as (_, run, _):
             governance = ToolGovernance(run)
             config = RuntimeConfig(
                 "tenant",
