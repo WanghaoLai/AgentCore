@@ -1,11 +1,12 @@
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from app import main
 from app.db import lifecycle
-from app.db.async_engine import get_db
+from app.db.async_engine import SCHEMA_REVISION, get_db
 from fastapi import HTTPException
 from pydantic import SecretStr
 from starlette.datastructures import State
@@ -70,6 +71,60 @@ def test_disabled_database_has_no_sessions(monkeypatch, settings):
         app = SimpleNamespace(state=State())
         async with lifecycle.database_lifespan(app) as secrets:
             assert not secrets and app.state.db_sessions is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "versions",
+    [
+        ["0003_model_credentials"],
+        [],
+        [SCHEMA_REVISION, "unexpected"],
+        [SCHEMA_REVISION],
+    ],
+)
+def test_real_revision_check_gates_pool_publication_and_always_disposes(
+    monkeypatch, versions
+):
+    async def scenario():
+        disposed = []
+
+        async def scalars(_statement):
+            return SimpleNamespace(all=lambda: versions)
+
+        @asynccontextmanager
+        async def connect():
+            yield SimpleNamespace(scalars=scalars)
+
+        async def dispose():
+            disposed.append(True)
+
+        async def verify_connection(_engine):
+            pass
+
+        settings = SimpleNamespace(
+            enabled=True, user="test", password=SecretStr("private-db-password")
+        )
+        monkeypatch.setattr(lifecycle, "DatabaseSettings", lambda: settings)
+        monkeypatch.setattr(
+            lifecycle,
+            "create_engine",
+            lambda _: SimpleNamespace(connect=connect, dispose=dispose),
+        )
+        monkeypatch.setattr(lifecycle, "verify_connection", verify_connection)
+        factory = object()
+        monkeypatch.setattr(lifecycle, "session_factory", lambda _: factory)
+        app = SimpleNamespace(state=State())
+        if versions == [SCHEMA_REVISION]:
+            async with lifecycle.database_lifespan(app):
+                assert app.state.db_sessions is factory
+        else:
+            with pytest.raises(RuntimeError, match="Database connection failed"):
+                async with lifecycle.database_lifespan(app):
+                    pytest.fail("Stale or ambiguous revisions must block startup")
+        assert disposed == [True]
+        assert app.state.db_engine is None and app.state.db_sessions is None
 
     asyncio.run(scenario())
 

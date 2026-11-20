@@ -1,6 +1,6 @@
 # MySQL 数据库设计
 
-当前模型配置已支持页面录入个人 API Key、加密存储和模型发现，新增 0003 迁移；具体字段和权限以 [模型配置文档](model-configuration.md) 为准。
+当前版本要求 `0005_loop_stop_reason`：0003 支持个人 API Key、加密存储和模型发现；0004/0005 扩展预算及循环停止的安全错误码。模型字段和权限以 [模型配置文档](model-configuration.md) 为准，Phase 2 实际迁移及启动验收见 [收敛记录](phase2-convergence.md)。
 
 
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
@@ -15,7 +15,9 @@ PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini current
 PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini check
 ```
 
-0001_initial 严格核对旧结构及 checksum 后接入已有库，也支持初始化空库。0002_frontend_fields 增加前端展示字段。保留 `schema_migrations` 作旧基线记录，新版本由 `alembic_version` 管理，因此当前共有 8 张业务表、2 张版本相关技术表。
+0001_initial 严格核对旧结构及 checksum 后接入已有库，也支持初始化空库。0002_frontend_fields 增加前端展示字段，0003_model_credentials 增加个人凭据及归属，0004_harness_stop_reasons 和 0005_loop_stop_reason 仅扩展消息错误码 CHECK。保留 `schema_migrations` 作旧基线记录，新版本由 `alembic_version` 管理，因此当前共有 9 张业务表、2 张版本相关技术表。
+
+升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原；备份不得提交 Git。启动严格检查最新版本，HARNESS=false 也须先迁移。MySQL 多个 DDL 步骤不能整体回滚；存在新增停止原因记录时，0004/0005 会拒绝破坏性降级，不自动擦除历史。
 
 冻结的 `app/db/initial_schema.py`、旧 SQL 与 `app/db/migrate.py` 只描述初始版本；升级后不再用旧 `--verify` 验证新结构。后续变更新增 Alembic revision。迁移使用命名锁串行执行；MySQL DDL 隐式提交，失败后须检查现场，不能假定事务已回滚所有 DDL。
 
