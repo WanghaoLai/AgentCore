@@ -8,6 +8,8 @@
 
 要求项目根目录 `.venv/bin/python` 可用、Python 依赖完整、Node.js 22.13+、npm 及 `frontend/node_modules` 已安装。
 
+`.env.example` 与本地 `.env` 同步配置项和说明；已有数据库连接、凭据及功能开关保留本地值，模板中的凭据留空，不把真实值反向复制到 Git。新增模板项使用示例默认值补齐，配置变更须重启才生效。`LANGFUSE_TRACING_ENVIRONMENT` 是 Langfuse SDK 的部署标签，由后端启动时加载到环境；它与平台的 `OBSERVABILITY_ENABLED` 开关分别控制标签和观测启用。模板解析及安全默认值可通过 `.venv/bin/python -m pytest -q backend/tests/test_env_example.py` 检查。
+
 ## 日常使用
 
 项目根目录执行：
