@@ -4,14 +4,15 @@ from dataclasses import dataclass, field
 
 import anyio
 from fastapi import HTTPException, Request
-from sqlalchemy import update
+from sqlalchemy import func, select, update
 
 from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
 from app.db.schema import Agent, ChatSession, Message, ModelConfig
 from app.runtime.configured import resolved_key
 from app.runtime.privacy import TextRedactor, credential_values, public_error_code
-from app.runtime.types import RunEvent, RunRequest, RuntimeConfig
+from app.runtime.storage import HISTORY_CHARS, HISTORY_MESSAGE_CHARS, HISTORY_MESSAGES
+from app.runtime.types import HistoryMessage, RunEvent, RunRequest, RuntimeConfig
 from app.services.credentials import model_secret
 from app.services.resources import commit, now, require_idle, resource
 
@@ -160,8 +161,33 @@ async def prepare_chat(
         raise HTTPException(409, "Model credentials need local configuration") from None
     await require_idle(db, session)
     await db.flush()
+    history = []
+    remaining = HISTORY_CHARS
+    # Session ownership was checked above. Do not read raw shared native stores,
+    # summaries, tool results, keys or memory when continuing a legacy session.
+    rows = await db.execute(
+        select(Message.role, func.left(Message.content, HISTORY_MESSAGE_CHARS))
+        .where(
+            Message.session_id == session.id,
+            Message.tenant_id == identity.tenant_id,
+            Message.status == "completed",
+            Message.role.in_(("user", "assistant")),
+        )
+        .order_by(Message.sequence.desc())
+        .limit(HISTORY_MESSAGES)
+    )
+    for role, content in rows:
+        if remaining <= 0:
+            break
+        content = content[:remaining]
+        history.append(HistoryMessage(role, content))
+        remaining -= len(content)
     run = RunRequest(
-        payload.message, session.id, config=config, user_id=identity.user_id
+        payload.message,
+        session.id,
+        config=config,
+        user_id=identity.user_id,
+        visible_history=tuple(reversed(history)),
     )
     sequence = session.next_message_sequence
     redactor = TextRedactor(

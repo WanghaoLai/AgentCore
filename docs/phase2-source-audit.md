@@ -26,11 +26,11 @@ Task 2.5 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 
 | ID | 源码 | 真实符号 | 证据说明 |
 | --- | --- | --- | --- |
-| A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L115) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
-| A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L28) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
-| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L42) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
-| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L84) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L216) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L116) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
+| A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L29) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
+| A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L43) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；MCP 配置为空。 |
+| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L85) | `build_bot` | 显式 Provider/Registry/Goal 装配，没有传 MCPProvider。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L217) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
 | A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L171) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |

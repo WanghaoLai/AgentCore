@@ -20,6 +20,12 @@ class RuntimeConfig:
     api_key: SecretStr | None = field(default=None, repr=False, compare=False)
 
 
+@dataclass(frozen=True, slots=True)
+class HistoryMessage:
+    role: Literal["user", "assistant"]
+    content: str = field(repr=False)
+
+
 @dataclass
 class RunRequest:
     message: str
@@ -27,6 +33,7 @@ class RunRequest:
     run_id: str = field(default_factory=lambda: str(uuid4()))
     config: RuntimeConfig | None = None
     user_id: str | None = field(default=None, repr=False)
+    visible_history: tuple[HistoryMessage, ...] = field(default=(), repr=False)
 
 
 @dataclass

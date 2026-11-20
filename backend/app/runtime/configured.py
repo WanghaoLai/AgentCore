@@ -10,6 +10,7 @@ import anyio
 from app.harness import HarnessConfig, RunContext, RunController, StopReason
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
 from app.runtime.privacy import credential_values
+from app.runtime.storage import restore_visible_history, runtime_location
 from app.runtime.types import RunEvent, RuntimeConfig
 
 _HARNESS_STOP_REASONS = {
@@ -234,14 +235,8 @@ class ConfiguredNanobotRuntime:
                         governance = ToolGovernance(
                             controller, tool_observer=_tool_observer(trace, controller)
                         )
-                    # Identifiers are server-selected database UUIDs.
-                    instance = (
-                        self.data_dir / "runtimes" / config.tenant_id / config.agent_id
-                    )
-                    workspace = instance / "workspace"
-                    workspace.mkdir(parents=True, exist_ok=True)
-                    path = instance / "config.json"
-                    path.unlink(missing_ok=True)
+                    location = runtime_location(self.data_dir, run)
+                    workspace, path = location.workspace, location.source
                     (workspace / "SOUL.md").write_text(
                         config.system_prompt, encoding="utf-8"
                     )
@@ -293,6 +288,14 @@ class ConfiguredNanobotRuntime:
                         controller=controller,
                         governance=governance,
                     )
+                    if run.visible_history:
+                        with controller.activate() if controller else nullcontext():
+                            if controller:
+                                await controller.resources.execute(
+                                    lambda: restore_visible_history(bot, run)
+                                )
+                            else:
+                                await restore_visible_history(bot, run)
                     ready = True
                     yield adapter
                 except (asyncio.CancelledError, GeneratorExit):

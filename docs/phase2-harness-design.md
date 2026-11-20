@@ -416,6 +416,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.7：上下文治理
 
+- 实施状态：已按用户授权开始，私有命名空间与可见历史衔接见 [实施记录](phase2-task2.7.md)；配置、可信上下文和最终 G-MEM 验收仍在本任务内，尚未标记完成。
 - 现状/问题：原生上下文治理丰富，平台尚未映射窗口/Skills 参数；Agent 共享记忆与用户私密数据存在作用域风险。
 - 目标/范围：映射 native 配置、可信业务上下文来源、长结果与压缩可观测、明确 shared/private memory 策略。
 - 文件：修改 `runtime/configured.py`、`harness/context.py` 和必要 managers；新增 `backend/tests/test_context_governance.py`；更新上下文/数据作用域文档，通常无需改原生压缩源码。

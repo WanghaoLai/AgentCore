@@ -744,3 +744,128 @@ def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
             )
     finally:
         legacy.dispose()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_private_context_continues_owned_public_history_without_shared_native_data(
+    platform, monkeypatch, tmp_path, streaming
+):
+    from copy import deepcopy
+
+    from app.db.schema import Agent, ModelConfig
+    from app.harness import HarnessConfig
+    from app.runtime import configured
+    from nanobot.providers import factory
+    from nanobot.providers.base import LLMProvider, LLMResponse, LLMUsage
+
+    private = "A-PRIVATE-MEMORY-NOT-FOR-OTHER-USER"
+    old_public = "OWNED-PUBLIC-LEGACY-CONVERSATION"
+    raw = "UNOWNED-RAW-LEGACY-MEMORY"
+    providers = []
+
+    class Provider(LLMProvider):
+        def __init__(self):
+            super().__init__(provider_name="custom")
+            self.inputs = []
+
+        def get_default_model(self):
+            return "controlled-model"
+
+        async def chat(self, **kwargs):
+            self.inputs.append(deepcopy(kwargs["messages"]))
+            return LLMResponse(
+                content="safe-answer",
+                usage=LLMUsage.reported(input_tokens=10, output_tokens=2),
+            )
+
+    def make(settings):
+        provider = Provider()
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(factory, "make_provider", make)
+    original = configured.build_bot
+    a_workspace = [None]
+
+    def build(*args, **kwargs):
+        bot = original(*args, **kwargs)
+        if a_workspace[0] is None:
+            a_workspace[0] = bot.runtime.workspace
+            bot.memory.write(private)
+        return bot
+
+    monkeypatch.setattr(configured, "build_bot", build)
+
+    async def scenario():
+        async with platform() as (client, tokens, db_factory, tenant, _users):
+            model, agent, a_session = await create_graph(client, tokens["owner"])
+            # Represent an existing tenant-shared Agent/model, not a new public
+            # API granting users permission to publish another user's secret.
+            async with db_factory() as db:
+                (await db.get(Agent, agent["id"])).owner_user_id = None
+                (await db.get(ModelConfig, model["id"])).owner_user_id = None
+                await db.commit()
+            seeded = await client.post(
+                "/api/v1/chat",
+                headers=tokens["owner"],
+                json={"session_id": a_session["id"], "message": old_public},
+            )
+            assert seeded.status_code == 200
+            legacy = (
+                tmp_path
+                / "runtimes"
+                / tenant
+                / agent["id"]
+                / "workspace/memory/MEMORY.md"
+            )
+            legacy.parent.mkdir(parents=True)
+            legacy.write_text(raw)
+            before = legacy.read_bytes(), legacy.stat().st_mtime_ns
+            runtime = configured.ConfiguredNanobotRuntime(
+                tmp_path, harness=HarnessConfig(enabled=True)
+            )
+            monkeypatch.setitem(main.app.state._state, "runtime", runtime)
+            a = await client.post(
+                "/api/v1/chat",
+                headers=tokens["owner"],
+                json={"session_id": a_session["id"], "message": "continue"},
+            )
+            assert a.status_code == 200
+            assert old_public in str(providers[-1].inputs) and private in str(
+                providers[-1].inputs
+            )
+            b_session = await client.post(
+                "/api/v1/sessions",
+                headers=tokens["member"],
+                json={"agent_id": agent["id"]},
+            )
+            assert b_session.status_code == 201
+            b_id = b_session.json()["id"]
+            b = await client.post(
+                "/api/v1/chat/stream" if streaming else "/api/v1/chat",
+                headers=tokens["member"],
+                json={"session_id": b_id, "message": "independent"},
+            )
+            assert b.status_code == 200
+            if streaming:
+                assert "event: run.completed" in b.text
+            assert private not in str(providers[-1].inputs) and old_public not in str(
+                providers[-1].inputs
+            )
+            assert raw not in str([provider.inputs for provider in providers])
+            denied = await client.get(
+                f"/api/v1/sessions/{a_session['id']}/messages", headers=tokens["member"]
+            )
+            assert denied.status_code == 404
+            own = await client.get(
+                f"/api/v1/sessions/{b_id}/messages", headers=tokens["member"]
+            )
+            assert (
+                own.status_code == 200
+                and private not in own.text
+                and old_public not in own.text
+            )
+            assert (legacy.read_bytes(), legacy.stat().st_mtime_ns) == before
+            assert not runtime._lock.locked() and runtime._quarantine is None
+
+    asyncio.run(scenario())
