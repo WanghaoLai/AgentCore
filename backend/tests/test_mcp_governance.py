@@ -517,8 +517,9 @@ def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("recover", [False, True])
 def test_real_http_protocol_uses_frozen_tenant_headers_without_cross_identity_mix(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, recover
 ):
     import httpx
     from mcp.server.fastmcp import FastMCP
@@ -537,14 +538,53 @@ def test_real_http_protocol_uses_frozen_tenant_headers_without_cross_identity_mi
 
         @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
         def read() -> str:
+            executions.append(True)
             return "controlled-http-result"
 
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=True))
+        def unapproved() -> str:
+            raise AssertionError("Unselected capability must never execute")
+
         app = server.streamable_http_app()
-        seen = []
+        seen, executions, requests, failures = [], [], [], []
 
         async def endpoint(scope, receive, send):
             if scope["type"] == "http":
                 seen.append(dict(scope["headers"]).get(b"authorization"))
+                if scope["method"] == "POST":
+                    from starlette.requests import Request
+                    from starlette.responses import JSONResponse
+
+                    incoming = Request(scope, receive)
+                    body = await incoming.body()
+                    payload = json.loads(body)
+                    if payload.get("method") == "tools/call":
+                        requests.append(True)
+                        if failures:
+                            failures.pop()
+                            # Actual MCP HTTP error response, before the service
+                            # body. Native ClientSession/wrapper reconnect and
+                            # discovery run again; no fake session replacement.
+                            await JSONResponse(
+                                {
+                                    "jsonrpc": "2.0",
+                                    "id": payload["id"],
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "Session terminated",
+                                    },
+                                }
+                            )(scope, receive, send)
+                            return
+
+                    async def replay():
+                        return {
+                            "type": "http.request",
+                            "body": body,
+                            "more_body": False,
+                        }
+
+                    receive = replay
             await app(scope, receive, send)
 
         original_client = httpx.AsyncClient
@@ -579,7 +619,10 @@ def test_real_http_protocol_uses_frozen_tenant_headers_without_cross_identity_mi
                     ),
                 )
                 before = len(seen)
-                async with connection(snapshot) as (
+                prior_requests, prior_executions = len(requests), len(executions)
+                if recover:
+                    failures.append(True)
+                async with connection(snapshot, max_tool_calls=1) as (
                     run,
                     registry,
                     _provider,
@@ -593,6 +636,15 @@ def test_real_http_protocol_uses_frozen_tenant_headers_without_cross_identity_mi
                     )
                     assert PRIVATE + tenant in governance.mcp_secrets
                     assert run.snapshot().budget.tool_calls == 1
+                    assert len(requests) - prior_requests == (2 if recover else 1)
+                    assert len(executions) - prior_executions == 1
+                    assert registry.tool_names == [tool.name]
+                    if recover:
+                        assert registry.get(tool.name) is not tool
+                    with pytest.raises(ToolExecutionAborted):
+                        await registry.execute(tool.name, {})
+                    assert len(requests) - prior_requests == (2 if recover else 1)
+                assert not registry.tool_names and not _provider._connections
                 assert seen[before:] and set(seen[before:]) == {
                     ("Bearer " + PRIVATE + tenant).encode()
                 }
