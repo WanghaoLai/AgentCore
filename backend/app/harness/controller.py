@@ -12,6 +12,7 @@ from time import monotonic
 from app.harness.budget import BudgetLedger, BudgetSnapshot
 from app.harness.context import RunContext
 from app.harness.loops import LoopDetector, LoopSnapshot
+from app.harness.progress import RunProgress
 from app.harness.resources import RunResources
 
 
@@ -140,6 +141,7 @@ class RunController:
         self.budget = BudgetLedger(context.policy, clock=clock)
         self.resources = RunResources(self)
         self.loops = LoopDetector(context.policy, clock=clock)
+        self.progress = RunProgress(context)
         self._lock = Lock()
         self._state = RunState.CREATED
         self._created_at = clock()
@@ -179,6 +181,14 @@ class RunController:
             self._state = RunState.RUNNING
             self._started_at = self._clock()
             self.budget.start(self._started_at)
+        self.progress_fact("budget", self.budget.snapshot())
+
+    def progress_fact(self, method, *args):
+        try:
+            return getattr(self.progress, method)(*args)
+        except Exception:  # noqa: BLE001 - UI observation never determines execution.
+            self.record_observer_failure()
+            return None
 
     def record_result(self, native_stop_reason: str | None) -> None:
         with self._lock:
@@ -232,7 +242,11 @@ class RunController:
             self.budget.close()
             self.loops.close()
             self._outcome = RunOutcome(state, reason, self._native_stop_reason)
-            return self._outcome
+            outcome = self._outcome
+        self.progress_fact("settle_requests", "state")
+        self.progress_fact("budget", self.budget.snapshot())
+        self.progress_fact("close")
+        return outcome
 
     def snapshot(self) -> RunSnapshot:
         with self._lock:

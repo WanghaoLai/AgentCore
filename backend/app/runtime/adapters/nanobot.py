@@ -39,6 +39,8 @@ class NanobotRuntimeAdapter:
         self.trace = trace
         self.controller = controller
         self.governance = governance
+        if controller:
+            controller.progress.set_secrets(secrets)
 
     def _activation(self):
         return self.controller.activate() if self.controller else nullcontext()
@@ -216,6 +218,8 @@ class NanobotRuntimeAdapter:
                             "tool.failed",
                         }:
                             redactor.secrets.update(credential_values(raw.arguments))
+                            if self.governance is not None:
+                                continue  # Authoritative execution facts come from governance.
                             # Never expose provider IDs, arguments, outputs, errors or metadata.
                             tool_id = tool_ids.setdefault(
                                 raw.tool_call_id or "", str(uuid4())

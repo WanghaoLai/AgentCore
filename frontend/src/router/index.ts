@@ -50,6 +50,12 @@ export const router = createRouter({
           component: () => import("@/views/ProfileView.vue"),
           meta: { title: "个人中心" },
         },
+        {
+          path: "capabilities",
+          name: "capabilities",
+          component: () => import("@/views/CapabilitiesView.vue"),
+          meta: { title: "能力与技能" },
+        },
       ],
     },
     {

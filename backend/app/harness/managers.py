@@ -364,7 +364,7 @@ class MCPManager:
 
         return self._change(tenant, revision, operation)[0]
 
-    def select(self, tenant, agent, revision, server_ids):
+    def select(self, tenant, agent, revision, server_ids, *, skill_names=None):
         ids = tuple(dict.fromkeys(server_ids))
         if len(ids) > 8:
             raise MCPConfigError("limit")
@@ -390,7 +390,25 @@ class MCPManager:
                 selections[agent] = ids
             else:
                 selections.pop(agent, None)
-            return {"selections": selections}, None
+            changes = {"selections": selections}
+            if skill_names is not None:
+                names = tuple(dict.fromkeys(skill_names))
+                if len(names) > 16:
+                    raise MCPConfigError("limit")
+                if any(
+                    n not in {s.name for s in current.skills if s.enabled}
+                    for n in names
+                ):
+                    raise MCPConfigError("unknown_skill")
+                skills = dict(current.skill_selections)
+                if names:
+                    if agent not in skills and len(skills) >= 512:
+                        raise MCPConfigError("limit")
+                    skills[agent] = names
+                else:
+                    skills.pop(agent, None)
+                changes["skill_selections"] = skills
+            return changes, None
 
         return self._change(tenant, revision, operation)[0]
 

@@ -10,7 +10,12 @@ from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
 from app.db.schema import Agent, ChatSession, Message, ModelConfig
 from app.runtime.configured import resolved_key
-from app.runtime.privacy import TextRedactor, credential_values, public_error_code
+from app.runtime.privacy import (
+    TextRedactor,
+    credential_values,
+    public_error_code,
+    public_stop_reason,
+)
 from app.runtime.storage import HISTORY_CHARS, HISTORY_MESSAGE_CHARS, HISTORY_MESSAGES
 from app.runtime.types import HistoryMessage, RunEvent, RunRequest, RuntimeConfig
 from app.services.credentials import model_secret
@@ -26,7 +31,9 @@ class ChatRun:
     content: str = ""
     _finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    async def finish(self, status, *, content=None, usage=None, error_code=None):
+    async def finish(
+        self, status, *, content=None, usage=None, error_code=None, stop_reason=None
+    ):
         async with self._finish_lock:
             if self.terminal:
                 return
@@ -37,6 +44,11 @@ class ChatRun:
                         "content": self.content if content is None else content,
                         "finished_at": now(),
                         "updated_at": now(),
+                        "stop_reason": public_stop_reason(stop_reason)
+                        if status == "completed"
+                        else public_error_code(error_code)
+                        if status == "failed"
+                        else "client_disconnected",
                         "error_code": {
                             "failed": public_error_code(error_code),
                             "cancelled": "client_disconnected",
@@ -74,7 +86,12 @@ class ChatRun:
     async def run(self):
         try:
             result = await self.runtime.run(self.request)
-            await self.finish("completed", content=result.content, usage=result.usage)
+            await self.finish(
+                "completed",
+                content=result.content,
+                usage=result.usage,
+                stop_reason=result.stop_reason,
+            )
             return result
         except Exception as error:
             await self.finish(
@@ -98,6 +115,7 @@ class ChatRun:
                         "completed",
                         content=event.data.get("content", self.content),
                         usage=event.data.get("usage"),
+                        stop_reason=event.data.get("stop_reason"),
                     )
                 elif event.type == "run.failed":
                     await self.finish("failed", error_code=event.data.get("code"))
@@ -237,6 +255,7 @@ async def recover_interrupted(factory):
             .values(
                 status="failed",
                 error_code="server_shutdown",
+                stop_reason="server_shutdown",
                 finished_at=now(),
                 updated_at=now(),
             )

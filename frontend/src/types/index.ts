@@ -57,7 +57,11 @@ export type MessageStatus = "streaming" | "completed" | "failed" | "cancelled";
 export interface ToolCall {
   id: string;
   name: string;
-  status: "running" | "completed" | "failed" | "cancelled";
+  status:
+    "requested" | "running" | "completed" | "failed" | "cancelled" | "blocked";
+  reason?: string;
+  scopeId?: string;
+  parentScopeId?: string | null;
   startedAt: string;
   finishedAt?: string;
 }
@@ -75,7 +79,22 @@ export interface ChatMessage {
     total_tokens?: number;
   } | null;
   error?: string;
+  stopReason?: string | null;
+  budget?: HarnessBudget;
+  warnings?: string[];
   attachments?: string[];
+}
+export interface HarnessBudget {
+  model_attempts: number;
+  tool_calls: number;
+  reported_tokens: number;
+  estimated_tokens: number;
+  reserved_tokens: number;
+  unknown_usage_calls: number;
+  max_model_attempts: number;
+  max_tool_calls: number;
+  max_total_tokens: number | null;
+  dropped_events: number;
 }
 export interface ChatSession {
   id: string;
@@ -95,7 +114,10 @@ export interface RunEvent {
     | "tool.completed"
     | "tool.failed"
     | "run.completed"
-    | "run.failed";
+    | "run.failed"
+    | "harness.decision"
+    | "harness.warning"
+    | "budget.updated";
   run_id: string;
   session_id: string;
   data: {
@@ -107,6 +129,22 @@ export interface RunEvent {
     message?: string;
     usage?: ChatMessage["usage"];
     stop_reason?: string | null;
+    schema_version?: number;
+    sequence?: number;
+    scope_id?: string;
+    parent_scope_id?: string | null;
+    phase?: ToolCall["status"];
+    reason?: string;
+    model_attempts?: number;
+    tool_calls?: number;
+    reported_tokens?: number;
+    estimated_tokens?: number;
+    reserved_tokens?: number;
+    unknown_usage_calls?: number;
+    max_model_attempts?: number;
+    max_tool_calls?: number;
+    max_total_tokens?: number | null;
+    dropped_events?: number;
   };
 }
 export interface ActivityItem {

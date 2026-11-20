@@ -345,7 +345,12 @@ def test_runtime_context_lifetime_and_public_contract(
                 except StopAsyncIteration:
                     break
                 assert current_run_context() is None
-            assert [event.type for event in output] == [
+            assert [
+                event.type
+                for event in output
+                if event.type
+                not in {"budget.updated", "harness.decision", "harness.warning"}
+            ] == [
                 "run.started",
                 "text.delta",
                 "run.completed",
@@ -391,7 +396,12 @@ def test_stream_failure_state_and_single_safe_terminal(runtime_factory, mode, re
     async def scenario():
         runtime = runtime_factory.make(mode=mode)
         output = [event async for event in runtime.stream(request())]
-        assert [event.type for event in output] == ["run.started", "run.failed"]
+        assert [
+            event.type
+            for event in output
+            if event.type
+            not in {"budget.updated", "harness.decision", "harness.warning"}
+        ] == ["run.started", "run.failed"]
         assert "private" not in json.dumps([asdict(event) for event in output])
         assert runtime_factory.runs[0].snapshot().outcome.reason == reason
         assert runtime_factory.bots[0].closed and not runtime._lock.locked()
@@ -414,7 +424,12 @@ def test_sdk_failure_is_recorded_before_secondary_handle_cleanup_failure(
     async def scenario():
         runtime = runtime_factory.make(mode=mode, handle_close_error=True)
         events = [event async for event in runtime.stream(request())]
-        assert [event.type for event in events] == ["run.started", "run.failed"]
+        assert [
+            event.type
+            for event in events
+            if event.type
+            not in {"budget.updated", "harness.decision", "harness.warning"}
+        ] == ["run.started", "run.failed"]
         snapshot = runtime_factory.runs[0].snapshot()
         assert snapshot.outcome.reason == reason and snapshot.cleanup_failed
         assert runtime_factory.bots[0].closed and not runtime._lock.locked()
@@ -506,7 +521,12 @@ def test_setup_failure_finishes_state_and_keeps_error_off_wire(
         monkeypatch.setattr(configured, "build_bot", broken)
         runtime = runtime_factory.make()
         events = [event async for event in runtime.stream(request())]
-        assert [event.type for event in events] == ["run.started", "run.failed"]
+        assert [
+            event.type
+            for event in events
+            if event.type
+            not in {"budget.updated", "harness.decision", "harness.warning"}
+        ] == ["run.started", "run.failed"]
         assert (
             runtime_factory.runs[0].snapshot().outcome.reason == StopReason.SETUP_FAILED
         )
@@ -544,7 +564,12 @@ def test_cleanup_error_during_generator_close_never_emits_another_terminal(
         runtime = runtime_factory.make(mode="stall", close_error=True)
         source = runtime.stream(request())
         await anext(source)
-        assert (await asyncio.create_task(anext(source))).type == "text.delta"
+        while (event := await asyncio.create_task(anext(source))).type != "text.delta":
+            assert event.type in {
+                "budget.updated",
+                "harness.decision",
+                "harness.warning",
+            }
         with pytest.raises(RuntimeError, match="private-cleanup-error"):
             await asyncio.create_task(source.aclose())
         snapshot = runtime_factory.runs[0].snapshot()
@@ -712,7 +737,7 @@ async def scenario():
                  patch("nanobot.Nanobot", side_effect=RuntimeError("synthetic-failure")):
                 events = [event async for event in runtime.stream(incoming)]
             assert loop.closed
-        assert [event.type for event in events] == ["run.started", "run.failed"]
+        assert [event.type for event in events if event.type not in {"budget.updated", "harness.decision", "harness.warning"}] == ["run.started", "run.failed"]
         assert len(resources) == 1 and resources[0].closed
         assert resources[0].controller.snapshot().outcome.reason == StopReason.SETUP_FAILED
         assert not runtime._lock.locked() and current_run_context() is None

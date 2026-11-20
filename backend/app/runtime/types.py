@@ -59,6 +59,9 @@ EventType = Literal[
     "tool.failed",
     "run.completed",
     "run.failed",
+    "harness.decision",
+    "harness.warning",
+    "budget.updated",
 ]
 
 

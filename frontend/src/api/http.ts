@@ -58,7 +58,9 @@ http.interceptors.response.use(
           ? "该服务尚未接入，请联系管理员或使用演示空间。"
           : axios.isAxiosError(error) && error.response?.status === 401
             ? "登录已过期，请重新登录。"
-            : "暂时无法连接服务，请稍后重试。",
+            : axios.isAxiosError(error) && error.response?.status === 409
+              ? "配置冲突或已更新，请刷新后核对再提交。"
+              : "暂时无法连接服务，请稍后重试。",
       ),
     );
   },

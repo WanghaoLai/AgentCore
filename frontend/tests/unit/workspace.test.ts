@@ -194,6 +194,47 @@ describe("workspace and relationship management", () => {
 });
 
 describe("streaming state ownership and resource cleanup", () => {
+  it("keeps refused requests blocked and preserves the specific stop reason", async () => {
+    const store = await initialized();
+    await store.createSession();
+    const run = fakeRun();
+    const pending = store.send("controlled");
+    run.emit("run.started");
+    run.emit("harness.decision", {
+      tool_call_id: "public-tool",
+      name: "message",
+      phase: "requested",
+    });
+    expect(store.activeSession?.messages.at(-1)?.tools[0]?.status).toBe(
+      "requested",
+    );
+    run.emit("harness.decision", {
+      tool_call_id: "public-tool",
+      name: "message",
+      phase: "blocked",
+      reason: "policy",
+    });
+    run.emit("run.failed", { code: "budget_exceeded" });
+    run.fail(new Error("transport terminal"));
+    await pending;
+    const answer = store.activeSession!.messages.at(-1)!;
+    expect(answer.tools[0]?.status).toBe("blocked");
+    expect(answer.error).toBe("已达到执行预算上限。");
+    expect(answer.stopReason).toBe("budget_exceeded");
+  });
+  it("does not invent successful execution for an unfinished tool request", async () => {
+    const store = await initialized();
+    await store.createSession();
+    const run = fakeRun();
+    const pending = store.send("controlled");
+    run.emit("tool.started", { tool_call_id: "tool", name: "search" });
+    run.emit("run.completed", { content: "answer" });
+    run.finish();
+    await pending;
+    expect(store.activeSession!.messages.at(-1)!.tools[0]?.status).toBe(
+      "cancelled",
+    );
+  });
   it("updates tool calls and replaces partial text with the authoritative final answer", async () => {
     const store = await initialized();
     await store.createSession();

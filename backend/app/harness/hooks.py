@@ -65,9 +65,11 @@ class LifecycleObservationHook(AgentHook):
 
     async def before_execute_tools(self, context):
         self._emit(LifecyclePhase.BEFORE_TOOLS, context.iteration)
+        self._progress("requests", context.tool_calls)
 
     async def before_execute_tool(self, context, tool_call, tool, params):
         self._emit(LifecyclePhase.TOOL_ATTEMPT, context.iteration)
+        self._progress("bind", tool_call)
 
     async def after_execute_tool(self, context, tool_call, tool, params, result):
         self._emit(LifecyclePhase.TOOL_SUCCESS, context.iteration)
@@ -77,6 +79,13 @@ class LifecycleObservationHook(AgentHook):
 
     async def after_iteration(self, context):
         self._emit(LifecyclePhase.AFTER_ITERATION, context.iteration)
+        self._progress("settle_requests")
+
+    def _progress(self, method, *args):
+        try:
+            getattr(self.controller.progress, method)(*args)
+        except Exception:  # noqa: BLE001 - Optional UI observation cannot control execution.
+            self.controller.record_observer_failure()
 
     async def after_run(self, context):
         self._emit(LifecyclePhase.AFTER_RUN)

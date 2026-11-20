@@ -40,6 +40,7 @@ const links = [
   { path: "/workbench", title: "Agent 工作台", icon: MessageSquare },
   { path: "/agents", title: "Agent 管理", icon: Boxes },
   { path: "/models", title: "模型配置", icon: Database },
+  { path: "/capabilities", title: "能力与技能", icon: Settings },
   { path: "/sessions", title: "会话历史", icon: History },
 ];
 const filtered = computed(() =>

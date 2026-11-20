@@ -484,6 +484,18 @@ class ConfiguredNanobotRuntime:
     async def stream(self, request):
         controller = self._new_controller(request)
         trace = self.observability.start(request) if self.observability else None
+        source = self._stream(request, controller, trace)
+        if controller:
+            from app.harness.progress import merge_progress
+
+            source = merge_progress(source, controller.progress, request)
+        try:
+            async for event in source:
+                yield event
+        finally:
+            await source.aclose()
+
+    async def _stream(self, request, controller, trace):
         status, usage = "cancelled", None
         interrupted = False
         terminal = RunEvent.failed(request)

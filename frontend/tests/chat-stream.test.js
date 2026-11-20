@@ -8,6 +8,37 @@ const makeEvent = (type, data = {}) => ({ type, run_id: runId, session_id: sessi
 const frame = (event, ending = "\n") => `event: ${event.type}${ending}data: ${JSON.stringify(event)}${ending}${ending}`;
 const start = makeEvent("run.started");
 const done = makeEvent("run.completed", { content: "最终答案" });
+const scope = "4a889ee9-b636-4a68-96c2-c6e5d065f9be";
+const common = {schema_version: 1, sequence: 1, scope_id: scope, parent_scope_id: null};
+
+test("accepts versioned governance events and preserves bounded stop reasons", async () => {
+  const events = [start, makeEvent("harness.decision", {...common, tool_call_id: scope, name: "message", phase: "blocked", reason: "policy"}),
+    makeEvent("harness.warning", {...common, sequence: 3, reason: "loop_warning"}), makeEvent("run.failed", {code: "loop_detected", message: "private error"})];
+  const mock = mockResponse(events.map(e => frame(e)).join(""), {bytewise: true});
+  const received = [];
+  await assert.rejects(streamChat({message: "x", fetchImpl: async () => mock.response, onEvent: e => received.push(e)}), error => error.code === "loop_detected" && !error.message.includes("private"));
+  assert.deepEqual(received, events);
+  assert.equal(mock.response.body.locked, false);
+});
+
+for (const invalid of [
+  {...common, schema_version: 2, reason: "loop_warning"},
+  {...common, sequence: 0, reason: "loop_warning"},
+  {...common, scope_id: "private", reason: "loop_warning"},
+  {...common, parent_scope_id: "private", reason: "loop_warning"},
+  {...common, reason: "private-error"},
+]) test(`rejects invalid governance envelope ${JSON.stringify(invalid)}`, async () => {
+  const mock = mockResponse(frame(start) + frame(makeEvent("harness.warning", invalid)) + frame(done));
+  await assert.rejects(streamChat({message: "x", fetchImpl: async () => mock.response}), {code: "invalid_stream"});
+});
+
+test("rejects duplicate governance sequences and negative budget values", async () => {
+  const event = makeEvent("harness.warning", {...common, reason: "loop_warning"});
+  const mock = mockResponse(frame(start) + frame(event) + frame(event) + frame(done));
+  await assert.rejects(streamChat({message: "x", fetchImpl: async () => mock.response}), {code: "invalid_stream"});
+  const budget = mockResponse(frame(start) + frame(makeEvent("budget.updated", {...common, model_attempts: -1})) + frame(done));
+  await assert.rejects(streamChat({message: "x", fetchImpl: async () => budget.response}), {code: "invalid_stream"});
+});
 
 function mockResponse(text, { bytewise = false, contentType = "text/event-stream", ...options } = {}) {
   const bytes = new TextEncoder().encode(text);

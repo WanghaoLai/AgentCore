@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { agentApi, modelApi, sessionApi } from "@/api";
 import { runChat } from "@/api/chat";
+import { failureMessage } from "@/chat-stream";
 import { demoData, DEFAULT_AGENT_ID } from "@/data/demo";
 import { useAuthStore } from "./auth";
 import { newId, now } from "@/utils/format";
@@ -13,6 +14,7 @@ import type {
   ChatMessage,
   ActivityItem,
   RunEvent,
+  HarnessBudget,
 } from "@/types";
 const STORAGE_KEY = "agentcore.demo.workspace.v1";
 export const useWorkspaceStore = defineStore("workspace", () => {
@@ -97,7 +99,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
               message.status = "cancelled";
               message.error = "上次连接已结束，可重新发送消息。";
               for (const tool of message.tools)
-                if (tool.status === "running") tool.status = "cancelled";
+                if (tool.status === "running" || tool.status === "requested")
+                  tool.status = "cancelled";
             }
           }
       } else {
@@ -426,27 +429,54 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           tool = {
             id,
             name: event.data.name || "工具",
-            status: "running",
+            status: "requested",
             startedAt: now(),
           };
           target.tools.push(tool);
         }
         tool.status =
           event.type === "tool.started"
-            ? "running"
+            ? "requested"
             : event.type === "tool.completed"
               ? "completed"
               : "failed";
-        if (tool.status !== "running") tool.finishedAt = now();
+        if (tool.status !== "requested") tool.finishedAt = now();
       }
+      if (event.type === "harness.decision") {
+        const d = event.data;
+        if (!d.tool_call_id || !d.phase) return;
+        let tool = target.tools.find((t) => t.id === d.tool_call_id);
+        if (!tool) {
+          if (target.tools.length >= 128) return;
+          tool = {
+            id: d.tool_call_id,
+            name: d.name || "工具",
+            status: "requested",
+            startedAt: now(),
+          };
+          target.tools.push(tool);
+        }
+        tool.status = d.phase;
+        tool.reason = d.reason;
+        tool.scopeId = d.scope_id;
+        tool.parentScopeId = d.parent_scope_id;
+        if (!["running", "requested"].includes(tool.status))
+          tool.finishedAt = now();
+      }
+      if (event.type === "budget.updated")
+        target.budget = { ...event.data } as HarnessBudget;
+      if (event.type === "harness.warning")
+        target.warnings = ["重复调用未产生新进展，请调整查询或处理方式。"];
       if (event.type === "run.completed") {
         target.content = event.data.content || "";
         target.status = "completed";
         target.usage = event.data.usage;
+        target.stopReason = event.data.stop_reason;
       }
       if (event.type === "run.failed") {
         target.status = "failed";
-        target.error = "任务执行失败，请稍后重试。";
+        target.error = failureMessage(event.data.code);
+        target.stopReason = event.data.code;
       }
       session.updatedAt = now();
     };
@@ -474,12 +504,13 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       target.status = aborted ? "cancelled" : "failed";
       target.error = aborted
         ? "生成已停止，以上内容可能不完整。"
-        : "连接或执行失败，以上内容可能不完整。请稍后重试。";
+        : target.error || "连接或执行失败，以上内容可能不完整。请稍后重试。";
     } finally {
       for (const tool of target.tools)
-        if (tool.status === "running")
-          tool.status =
-            target.status === "completed" ? "completed" : "cancelled";
+        if (tool.status === "running" || tool.status === "requested") {
+          tool.status = "cancelled";
+          tool.reason = "state";
+        }
       if (currentGeneration === generation && controller === runController) {
         controller = null;
         busySessionId.value = "";

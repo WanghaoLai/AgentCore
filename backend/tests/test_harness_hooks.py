@@ -278,7 +278,12 @@ def test_required_checkpoint_factory_failure_never_calls_sdk(
         )
         if streaming:
             events = [event async for event in runtime.stream(incoming)]
-            assert [event.type for event in events] == ["run.started", "run.failed"]
+            assert [
+                event.type
+                for event in events
+                if event.type
+                not in {"budget.updated", "harness.decision", "harness.warning"}
+            ] == ["run.started", "run.failed"]
             assert PRIVATE not in json.dumps([asdict(event) for event in events])
         else:
             with pytest.raises(integration.HookPreparationError) as error:

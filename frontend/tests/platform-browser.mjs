@@ -45,9 +45,66 @@ try {
   const cookies = await context.cookies();
   assert.equal(cookies.find(cookie => cookie.name === 'agentcore_access')?.httpOnly, true);
   assert.equal(await page.evaluate(() => localStorage.getItem('access_token')), null);
+  // Task 2.10: actual management APIs, MCP/Skill selection and governed SDK SSE.
+  await page.goto(`${root}/app/capabilities`);
+  await page.getByText('执行治理已启用', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'登记知识服务', exact:true}).click();
+  await page.getByRole('checkbox', {name:'选择服务 业务知识服务', exact:true}).waitFor();
+  await page.getByRole('button', {name:'发布技能 business-research', exact:true}).click();
+  const skill = page.getByRole('checkbox', {name:'选择技能 business-research', exact:true});
+  await skill.waitFor();
+  await page.getByRole('checkbox', {name:'选择服务 业务知识服务', exact:true}).check();
+  await skill.check();
+  await page.getByRole('button', {name:'保存 Agent 能力', exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('.capability-grid')?.textContent.includes('可用 · $business-research'));
+  if (process.env.AGENTCORE_BROWSER_SCREENSHOT) {
+    await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-capabilities.png'),fullPage:true});
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-mobile.png'),fullPage:true});
+    await page.setViewportSize({width:1440,height:1000});
+  }
+  await page.goto(`${root}/app/workbench`);
+  async function sendTask(message, expected) {
+    await page.getByPlaceholder('输入你的任务或问题，让我们一起开始…').fill(message);
+    await page.getByRole('button', {name:'发送消息',exact:true}).click();
+    await page.waitForFunction(text => {
+      const last = [...document.querySelectorAll('.chat-message.assistant')].at(-1);
+      return last?.textContent.includes(text) && !document.querySelector('button[aria-label="停止生成"]');
+    }, expected);
+  }
+  await sendTask('$business-research 浏览器研究任务', '研究引用：knowledge://');
+  let last = page.locator('.chat-message.assistant').last();
+  assert.match(await last.locator('.harness-panel').innerText(), /工具调用 1 \/ 100/);
+  assert.match(await last.locator('.tool-timeline').innerText(), /已完成/);
+  await sendTask('浏览器权限拒绝', '已拦截');
+  last = page.locator('.chat-message.assistant').last();
+  assert.match(await last.locator('.harness-panel').innerText(), /工具调用 0 \/ 100/);
+  assert.equal(await last.locator('.message-error').count(), 0);
+  await sendTask('浏览器循环任务', '检测到重复调用且无新进展');
+  await page.reload();
+  await page.locator('.chat-message.assistant').last().getByText('检测到重复调用且无新进展，已停止。',{exact:true}).waitFor();
+  await page.getByPlaceholder('输入你的任务或问题，让我们一起开始…').fill('浏览器慢任务');
+  await page.getByRole('button', {name:'发送消息',exact:true}).click();
+  await page.waitForFunction(() => [...document.querySelectorAll('.chat-message.assistant')].at(-1)?.querySelector('.harness-panel')?.textContent.includes('模型尝试 1 / 40'));
+  await page.getByRole('button', {name:'停止生成',exact:true}).click();
+  await page.locator('.chat-message.assistant').last().getByText('生成已停止，以上内容可能不完整。',{exact:true}).waitFor();
+  // A real viewer identity can inspect a shared Agent, but cannot publish/select.
+  const viewerContext = await browser.newContext();
+  const viewer = await viewerContext.newPage();
+  await viewer.goto(`${root}/app/login`);
+  await viewer.getByPlaceholder('your@email.com').fill(email.replace(/^owner-/, 'viewer-'));
+  await viewer.getByPlaceholder('请输入你的密码').fill(password);
+  await viewer.getByRole('button',{name:'登录工作空间'}).click();
+  await viewer.waitForURL('**/app/workbench');
+  await viewer.goto(`${root}/app/capabilities`);
+  await viewer.getByText('当前 Agent 为只读配置。',{exact:true}).waitFor();
+  assert.equal(await viewer.getByRole('button',{name:'登记知识服务',exact:true}).count(),0);
+  assert.equal(await viewer.getByRole('checkbox',{name:'选择服务 业务知识服务',exact:true}).isDisabled(),true);
+  await viewerContext.close();
   assert.deepEqual(errors, []);
   if (process.env.AGENTCORE_BROWSER_SCREENSHOT) await page.screenshot({ path: process.env.AGENTCORE_BROWSER_SCREENSHOT, fullPage: true });
-  console.log('Browser login -> persisted history -> real SDK SSE -> reload passed');
+  console.log('Browser auth/history + governed research/blocked/loop/cancel + capability RBAC passed');
 } finally {
   await context.close();
   await browser.close();

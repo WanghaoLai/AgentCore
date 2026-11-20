@@ -214,6 +214,57 @@ class ToolGovernance:
         )
 
     async def execute(self, tool, params, call_id):
+        ticket = self.controller.progress_fact("claim", tool.name)
+        try:
+            result = await self._execute(tool, params, call_id, ticket)
+        except BaseException as error:
+            import asyncio
+
+            started = getattr(ticket, "phase", None) == "running"
+            phase = (
+                "cancelled"
+                if isinstance(error, asyncio.CancelledError)
+                else "failed"
+                if started
+                else "blocked"
+            )
+            reason = (
+                "cancelled"
+                if phase == "cancelled"
+                else "budget"
+                if isinstance(error, BudgetExecutionError)
+                else "loop"
+                if isinstance(error, LoopExecutionError)
+                else "execution"
+                if started
+                else "state"
+            )
+            self.controller.progress_fact("transition", ticket, phase, reason)
+            raise
+        else:
+            started = getattr(ticket, "phase", None) == "running"
+            is_error = isinstance(result, ToolResult) and result.is_error
+            phase = (
+                "failed"
+                if started and is_error
+                else "completed"
+                if started
+                else "blocked"
+            )
+            reason = {
+                "policy_denied": "policy",
+                "loop_input_rejected": "input",
+                "loop_call_denied": "loop",
+            }.get(
+                getattr(result, "error_code", None),
+                "execution" if is_error else "allowed",
+            )
+            self.controller.progress_fact("transition", ticket, phase, reason)
+            return result
+        finally:
+            self.controller.progress_fact("budget", self.controller.budget.snapshot())
+
+    async def _execute(self, tool, params, call_id, progress_ticket):
         try:
             allowed = self._allowed(tool, params)
         except ToolExecutionAborted:
@@ -267,6 +318,12 @@ class ToolGovernance:
             async def invoke_tool():
                 nonlocal entered
                 entered = True
+                self.controller.progress_fact(
+                    "transition", progress_ticket, "running", "allowed"
+                )
+                self.controller.progress_fact(
+                    "budget", self.controller.budget.snapshot()
+                )
                 operation = lambda: tool.execute(**params)
                 if self._tool_observer is not None:
                     return await self._tool_observer.execute(operation)
@@ -321,7 +378,10 @@ class ToolGovernance:
 
     def _loop_complete(self, ticket, outcome, **classification):
         try:
-            return self.controller.loops.complete(ticket, outcome, **classification)
+            warning = self.controller.loops.complete(ticket, outcome, **classification)
+            if warning:
+                self.controller.progress_fact("warning")
+            return warning
         except Exception:  # noqa: BLE001 - Lost outcome tracking cannot enable new work.
             self._unavailable()
 
@@ -336,6 +396,7 @@ class ToolGovernance:
     def _settle(self, reservation, **usage):
         try:
             self.controller.budget.settle(reservation, **usage)
+            self.controller.progress_fact("budget", self.controller.budget.snapshot())
         except Exception:  # noqa: BLE001 - Settlement failure must close admission.
             self._budget_failure(BudgetLimitError("execution_failed"))
 
@@ -375,6 +436,7 @@ class ToolGovernance:
             self._budget_failure(BudgetLimitError("execution_failed"))
         if self.controller.context.policy.max_total_tokens is not None:
             kwargs["max_tokens"] = output
+        self.controller.progress_fact("budget", self.controller.budget.snapshot())
         response = None
         try:
             response = await self.controller.resources.execute(invoke)

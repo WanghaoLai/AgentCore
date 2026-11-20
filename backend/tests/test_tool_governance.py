@@ -399,7 +399,12 @@ def test_real_sdk_command_admission_prevents_history_model_and_background_effect
             try:
                 if streaming:
                     events = [event async for event in adapter.stream(incoming)]
-                    assert [event.type for event in events] == [
+                    assert [
+                        event.type
+                        for event in events
+                        if event.type
+                        not in {"budget.updated", "harness.decision", "harness.warning"}
+                    ] == [
                         "run.started",
                         "run.failed",
                     ]
@@ -642,7 +647,12 @@ def test_configured_runtime_commands_close_resources_and_release_lock(
             request = RunRequest("/DREAM@bot", "session", config=config)
             if streaming:
                 events = [event async for event in runtime.stream(request)]
-                assert [event.type for event in events] == ["run.started", "run.failed"]
+                assert [
+                    event.type
+                    for event in events
+                    if event.type
+                    not in {"budget.updated", "harness.decision", "harness.warning"}
+                ] == ["run.started", "run.failed"]
                 assert events[-1].data["code"] == "command_not_available"
             else:
                 with pytest.raises(NativeCommandDenied):

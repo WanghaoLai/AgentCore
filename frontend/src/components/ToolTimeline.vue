@@ -12,10 +12,20 @@ import type { ToolCall } from "@/types";
 defineProps<{ tools: ToolCall[] }>();
 const expanded = ref(true);
 const names = {
+  requested: "已请求",
   running: "执行中",
   completed: "已完成",
   failed: "执行失败",
   cancelled: "已停止",
+  blocked: "已拦截",
+};
+const reasons: Record<string, string> = {
+  policy: "权限限制",
+  budget: "预算限制",
+  loop: "重复调用",
+  input: "参数超限",
+  state: "运行已结束",
+  validation: "参数或工具不可用",
 };
 </script>
 <template>
@@ -33,7 +43,7 @@ const names = {
       <div v-for="tool in tools" :key="tool.id" class="tool-row">
         <span :class="['tool-state-icon', tool.status]"
           ><LoaderCircle
-            v-if="tool.status === 'running'"
+            v-if="tool.status === 'running' || tool.status === 'requested'"
             :size="14"
             class="spin" /><Check
             v-else-if="tool.status === 'completed'"
@@ -43,8 +53,30 @@ const names = {
         ><code>{{ tool.name }}</code
         ><span :class="['tool-state', tool.status]">{{
           names[tool.status]
-        }}</span>
+        }}</span
+        ><small v-if="tool.status === 'blocked'">{{
+          reasons[tool.reason || ""] || "未获执行准入"
+        }}</small
+        ><small v-if="tool.scopeId">{{
+          tool.parentScopeId ? "子任务" : "根任务"
+        }}</small>
       </div>
     </div>
   </div>
 </template>
+<style scoped>
+.tool-state-icon.requested,
+.tool-state.requested {
+  color: #737d84;
+  border-color: #c8d0d4;
+}
+.tool-state-icon.blocked,
+.tool-state.blocked {
+  color: #9b692d;
+  border-color: #dec6a5;
+}
+.tool-row small {
+  color: #717b82;
+  font-size: 10px;
+}
+</style>

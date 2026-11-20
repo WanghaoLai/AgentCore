@@ -1,5 +1,6 @@
 import axios from "axios";
 import { http } from "./http";
+import { failureMessage } from "@/chat-stream";
 import type {
   Agent,
   AppUser,
@@ -240,6 +241,8 @@ export const sessionApi = {
         status: ChatSession["messages"][number]["status"];
         created_at: string;
         run_id: string;
+        error_code?: string | null;
+        stop_reason?: string | null;
       }>
     >(`/sessions/${id}/messages`);
     return data
@@ -252,6 +255,8 @@ export const sessionApi = {
         createdAt: m.created_at,
         runId: m.run_id,
         tools: [],
+        stopReason: m.stop_reason,
+        error: m.error_code ? failureMessage(m.error_code) : undefined,
       }));
   },
 };

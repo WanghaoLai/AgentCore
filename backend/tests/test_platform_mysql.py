@@ -262,6 +262,110 @@ def test_auth_rbac_validation_and_current_membership(platform):
     asyncio.run(scenario())
 
 
+def test_atomic_capability_selection_and_safe_service_toggle(platform):
+    from app.db.schema import Agent
+
+    async def scenario():
+        async with platform() as (client, tokens, factory, _tenant, _users):
+            _, agent, _ = await create_graph(client, tokens["owner"])
+            for role in ("owner", "member", "viewer"):
+                config = await client.get(
+                    "/api/v1/harness/config", headers=tokens[role]
+                )
+                assert (
+                    config.status_code == 200
+                    and config.json()["child_agents_enabled"] is False
+                )
+                assert set(config.json()) == {
+                    "enabled",
+                    "child_agents_enabled",
+                    "limits",
+                }
+            server = await client.post(
+                "/api/v1/mcp/servers",
+                headers=tokens["owner"],
+                json={
+                    "expected_revision": 0,
+                    "name": "source",
+                    "transport": "knowledge",
+                    "tools": ["search", "get_document"],
+                },
+            )
+            server_id = server.json()["server"]["id"]
+            assert (
+                await client.post(
+                    "/api/v1/skills/publish",
+                    headers=tokens["owner"],
+                    json={"expected_revision": 1, "name": "business-research"},
+                )
+            ).status_code == 200
+            endpoint = "/api/v1/agents/" + agent["id"] + "/capabilities"
+            invalid = await client.put(
+                endpoint,
+                headers=tokens["owner"],
+                json={
+                    "expected_revision": 2,
+                    "server_ids": [server_id],
+                    "names": ["not-published"],
+                },
+            )
+            assert invalid.status_code == 404
+            before = (
+                await client.get(
+                    "/api/v1/agents/" + agent["id"] + "/mcp", headers=tokens["owner"]
+                )
+            ).json()
+            assert before["revision"] == 2 and before["server_ids"] == []
+            chosen = await client.put(
+                endpoint,
+                headers=tokens["owner"],
+                json={
+                    "expected_revision": 2,
+                    "server_ids": [server_id],
+                    "names": ["business-research"],
+                },
+            )
+            assert chosen.status_code == 200 and chosen.json()["revision"] == 3
+            skill_view = (
+                await client.get(
+                    "/api/v1/agents/" + agent["id"] + "/skills", headers=tokens["owner"]
+                )
+            ).json()
+            assert skill_view["revision"] == 3 and skill_view["skills"][0]["available"]
+            async with factory() as db:
+                (await db.get(Agent, agent["id"])).owner_user_id = None
+                await db.commit()
+            for role in ("member", "viewer"):
+                assert (
+                    await client.put(
+                        endpoint,
+                        headers=tokens[role],
+                        json={"expected_revision": 3, "server_ids": [], "names": []},
+                    )
+                ).status_code == 403
+                assert (
+                    await client.patch(
+                        "/api/v1/mcp/servers/" + server_id,
+                        headers=tokens[role],
+                        json={"expected_revision": 3, "enabled": False},
+                    )
+                ).status_code == 403
+            updated = await client.patch(
+                "/api/v1/mcp/servers/" + server_id,
+                headers=tokens["owner"],
+                json={"expected_revision": 3, "enabled": False},
+            )
+            assert updated.status_code == 200 and updated.json()["revision"] == 4
+            view = (
+                await client.get(
+                    "/api/v1/agents/" + agent["id"] + "/skills", headers=tokens["owner"]
+                )
+            ).json()
+            assert view["skills"][0]["reason"] == "mcp_unavailable"
+
+    asyncio.run(scenario())
+
+
 def test_skill_publication_and_agent_selection_use_existing_rbac_and_revision(platform):
     from app.db.schema import Agent
 
@@ -717,7 +821,9 @@ def test_stream_close_and_restart_recovery_persist_terminal_states(platform):
     asyncio.run(scenario())
 
 
-def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
+def test_real_sdk_http_provider_and_native_context_history(
+    platform, tmp_path, monkeypatch
+):
     """Real SDK/provider HTTP execution; the controlled endpoint replaces only the external model."""
     import json
     import socket
@@ -741,10 +847,71 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
             assert request.headers.get("authorization") == "Bearer credential-known"
             payload = await request.json()
             requests.append(payload)
+            user_text = str(
+                next(
+                    (
+                        m["content"]
+                        for m in reversed(payload["messages"])
+                        if m["role"] == "user"
+                    ),
+                    "",
+                )
+            )
+            call = None
+            if (
+                "浏览器权限拒绝" in user_text
+                and payload["messages"][-1]["role"] != "tool"
+            ):
+                call = {
+                    "id": "browser-tool-" + str(len(requests)),
+                    "type": "function",
+                    "function": {
+                        "name": "read_session",
+                        "arguments": json.dumps({"session_key": "other-user"}),
+                    },
+                }
+            elif (
+                "浏览器研究任务" in user_text
+                and payload["messages"][-1]["role"] != "tool"
+            ) or "浏览器循环任务" in user_text:
+                name = next(
+                    t["function"]["name"]
+                    for t in payload["tools"]
+                    if t["function"]["name"].endswith("_get_document")
+                )
+                call = {
+                    "id": "browser-tool-" + str(len(requests)),
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": json.dumps({"document_id": "harness-overview"}),
+                    },
+                }
+            content = "你好 credential-known"
+            if (
+                "浏览器研究任务" in user_text
+                and payload["messages"][-1]["role"] == "tool"
+            ):
+                content = (
+                    "研究引用："
+                    + json.loads(payload["messages"][-1]["content"])["citation"]
+                )
             if payload.get("stream"):
 
                 async def chunks():
-                    for delta in ("你好 ", "credential-", "known"):
+                    if "浏览器慢任务" in user_text:
+                        await asyncio.sleep(60)
+                    deltas = (
+                        [{"tool_calls": [{"index": 0, **call}]}]
+                        if call
+                        else [
+                            {"content": piece}
+                            for piece in ("你好 ", "credential-", "known")
+                        ]
+                        if content.startswith("你好")
+                        else [{"content": content}]
+                    )
+                    for delta in deltas:
                         yield (
                             "data: "
                             + json.dumps(
@@ -756,7 +923,7 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                                     "choices": [
                                         {
                                             "index": 0,
-                                            "delta": {"content": delta},
+                                            "delta": delta,
                                             "finish_reason": None,
                                         }
                                     ],
@@ -773,7 +940,13 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                                 "created": 1,
                                 "model": "controlled-model",
                                 "choices": [
-                                    {"index": 0, "delta": {}, "finish_reason": "stop"}
+                                    {
+                                        "index": 0,
+                                        "delta": {},
+                                        "finish_reason": "tool_calls"
+                                        if call
+                                        else "stop",
+                                    }
                                 ],
                                 "usage": {
                                     "prompt_tokens": 10,
@@ -879,6 +1052,23 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                     "SDK credentials must not be written to config files"
                 )
                 if os.environ.get("AGENTCORE_BROWSER_TEST") == "1":
+                    from app.db.schema import Agent
+                    from app.harness import HarnessConfig
+
+                    runtime.harness = HarnessConfig(enabled=True)
+                    monkeypatch.setitem(
+                        main.app.state._state,
+                        "settings",
+                        main.app.state.settings.model_copy(
+                            update={"harness": runtime.harness}
+                        ),
+                    )
+                    async with _factory() as db:
+                        row = await db.scalar(
+                            select(Agent).where(Agent.id == session["agent_id"])
+                        )
+                        row.owner_user_id = None
+                        await db.commit()
                     ui_socket = socket.socket()
                     ui_socket.bind(("127.0.0.1", 0))
                     ui_port = ui_socket.getsockname()[1]
@@ -906,7 +1096,7 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                                 **os.environ,
                                 "AGENTCORE_BROWSER_PASSWORD": " Strong password 123! ",
                                 "AGENTCORE_BROWSER_SCREENSHOT": str(
-                                    root / ".local/phase1-browser.png"
+                                    root / ".local/phase2-task210-browser.png"
                                 ),
                             },
                             stdout=asyncio.subprocess.PIPE,
@@ -923,7 +1113,11 @@ def test_real_sdk_http_provider_and_native_context_history(platform, tmp_path):
                             )
                         ).json()
                         assert (
-                            len(history) == 6 and history[-1]["status"] == "completed"
+                            len(history) == 14 and history[-1]["status"] == "cancelled"
+                        )
+                        assert any(
+                            row["error_code"] == row["stop_reason"] == "loop_detected"
+                            for row in history
                         )
                     finally:
                         if process is not None and process.returncode is None:
@@ -1002,6 +1196,7 @@ def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
                             if code != "PRIVATE-UNTRUSTED-CODE"
                             else "agent_execution_failed"
                         )
+                        assert row.stop_reason == row.error_code
                         assert row.content == ("safe-partial" if streaming else "")
                         assert row.total_tokens is None
 

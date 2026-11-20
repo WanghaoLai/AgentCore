@@ -165,6 +165,88 @@ class SkillSelectionInput(Input):
     names: list[SkillName] = Field(max_length=16)
 
 
+class CapabilitySelectionInput(MCPSelectionInput):
+    names: list[SkillName] = Field(max_length=16)
+
+
+class ServerEnabledInput(Input):
+    expected_revision: int = Field(ge=0, strict=True)
+    enabled: bool = Field(strict=True)
+
+
+@router.get("/harness/config")
+async def harness_config(request: Request, identity: CurrentUser):
+    policy = request.app.state.settings.harness
+    return {
+        "enabled": policy.enabled,
+        "child_agents_enabled": False,
+        "limits": policy.model_dump(
+            include={
+                "max_model_attempts",
+                "max_tool_calls",
+                "max_total_tokens",
+                "execution_timeout_s",
+            }
+        ),
+    }
+
+
+@router.put("/agents/{agent_id}/capabilities")
+async def select_capabilities(
+    agent_id: UUID,
+    payload: CapabilitySelectionInput,
+    request: Request,
+    identity: CurrentUser,
+    db: DB,
+):
+    agent = await resource(db, Agent, agent_id, identity)
+    require_resource_manager(agent, identity)
+    revision = await operation(
+        lambda: manager(request).select(
+            identity.tenant_id,
+            agent.id,
+            payload.expected_revision,
+            tuple(s.hex for s in payload.server_ids),
+            skill_names=payload.names,
+        )
+    )
+    return {"revision": revision}
+
+
+@router.patch("/mcp/servers/{server_id}")
+async def enable_server(
+    server_id: UUID,
+    payload: ServerEnabledInput,
+    request: Request,
+    identity: CurrentUser,
+):
+    require_manager(identity)
+
+    def update():
+        store = manager(request)
+        current = next(
+            (
+                s
+                for s in store.read(identity.tenant_id).servers
+                if s.id == server_id.hex
+            ),
+            None,
+        )
+        if current is None:
+            raise MCPConfigError("unknown_server")
+        return store.save(
+            identity.tenant_id,
+            payload.expected_revision,
+            MCPServerSpec.model_validate(
+                {**current.model_dump(exclude={"id"}), "enabled": payload.enabled}
+            ),
+            current.id,
+        )
+
+    revision, server = await operation(update)
+    return {"revision": revision, "server": server_view(server)}
+
+
 @router.get("/skills")
 async def skills(request: Request, identity: CurrentUser):
     require_manager(identity)

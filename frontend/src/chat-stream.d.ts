@@ -2,6 +2,7 @@ import type { RunEvent } from "./types";
 export class ChatStreamError extends Error {
   code: string;
 }
+export function failureMessage(code: unknown): string;
 export function streamChat(options: {
   message: string;
   sessionId?: string;

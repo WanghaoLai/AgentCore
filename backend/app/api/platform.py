@@ -347,7 +347,7 @@ async def messages(resource_id: UUID, identity: CurrentUser, db: DB):
     return [
         fields(
             row,
-            "id run_id role content status created_at error_code input_tokens output_tokens total_tokens",
+            "id run_id role content status created_at error_code stop_reason input_tokens output_tokens total_tokens",
         )
         for row in rows
     ]
