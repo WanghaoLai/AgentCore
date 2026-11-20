@@ -2,7 +2,7 @@
 
 > Task 2.1 审查交付，2026-11-19。用户已指示继续 Task 2.2 和 Task 2.3；基础上下文/状态实现见 [Task 2.2 实施记录](phase2-task2.2.md)，生命周期适配见 [Task 2.3 实施记录](phase2-task2.3.md)。工具治理与原生 U0/最小 U1 已按用户授权实施，见 [Task 2.4 实施记录](phase2-task2.4.md)；根预算与期限见已实施的 [Task 2.5 记录](phase2-task2.5.md)；无效工具循环检测见 [Task 2.6 记录](phase2-task2.6.md)；新事件和其余扩展仍为提案。
 
-2026-11-20 已按用户授权完成 [收敛](phase2-convergence.md)：业务库迁移与真实启动验收、实际工具执行 Span 及拦截计数修正，并明确 G-MEM/G-TOOLS/G-CHILD 三个后续验收门。随后已单独授权并实现 [Task 2.7](phase2-task2.7.md) 的私有命名空间、配置/可信上下文与当前范围 G-MEM 自动化验收；Task 2.8–2.12 未实施，多 Agent 和真实业务 MCP/Skills 仍关闭。
+2026-11-20 已按用户授权完成 [收敛](phase2-convergence.md)：业务库迁移与真实启动验收、实际工具执行 Span 及拦截计数修正，并明确 G-MEM/G-TOOLS/G-CHILD 三个后续验收门。随后已单独授权并实现 [Task 2.7](phase2-task2.7.md) 的私有命名空间、配置/可信上下文与当前范围 G-MEM 自动化验收；随后按授权实现 [Task 2.8](phase2-task2.8.md)：受管 MCP 登记/选择、原生连接生命周期与根运行只读知识示例；G-TOOLS 的此只读子集已具备自动化证据，待用户审查。Task 2.9–2.12 未实施，真实子 Agent 与业务 Skills 仍未开放。
 
 ## 1. 审查范围与结论
 
@@ -98,7 +98,7 @@ flowchart TD
 
 上下文已有 `ContextBuilder`、`TranscriptBuilder`、`ContextGovernor`、`AutoCompact`、`Consolidator`、工具结果预算和大结果文件引用。应复用原生输入窗口、输出预留、配对修复、摘要和 Provider 原生 compaction。这里的“上下文预算”解决单次输入大小，执行 Budget 解决整次 run 消耗，两者不可混淆。
 
-MCP 已有 `MCPProvider.from_config/connect/reload/runtime_status/aclose`，拥有连接和动态工具注册；`connect_mcp_servers()` 支持 stdio、SSE、Streamable HTTP，并包装 tools/resources/prompts。`enabled_tools=["*"]` 会开放所有能力；受限工具列表会排除资源和 prompt。平台管理层采用显式列表，不能让发现失败退化成 `*`。现有 `build_bot()` 没有像 `Nanobot.from_config()` 一样创建/传入 MCPProvider，Task 2.8 必须补齐装配。
+MCP 已有 `MCPProvider.from_config/connect/reload/runtime_status/aclose`，拥有连接和动态工具注册；`connect_mcp_servers()` 支持 stdio、SSE、Streamable HTTP，并包装 tools/resources/prompts。`enabled_tools=["*"]` 会开放所有能力；受限工具列表会排除资源和 prompt。平台管理层采用显式列表，不能让发现失败退化成 `*`。Task 2.8 已在 `build_bot()` 为选中能力补齐原生 MCPProvider 装配；发现使用内部全量列表，再经注册过滤器精确准入三类能力，不向模型开放通配符。
 
 Skills 已有 workspace/plugin/builtin 来源优先级、元数据、依赖检查、disabled list、摘要渐进加载、always skill 与 `$skill-name` 显式加载，以及 ContextVar 快照。Skill 是指令内容而非独立授权能力；启用 Skill 不得自动授予其请求的 Shell、MCP 或跨会话权限。目前 file 工具关闭时，摘要提及的渐进读取不一定可执行，应优先使用原生显式加载并清楚显示不可用依赖。
 
@@ -316,13 +316,13 @@ deadline 在实际 run 准入后开始，以 `asyncio.timeout`/取消作用域�
 
 管理层负责受控配置、版本快照、状态投影和业务能力授权；连接、协议、分页发现、重连、MCP 工具包装、关闭都委托原生 MCPProvider。通过 `MCPProvider.from_config(settings, registry, server_loader=...)` 和 `Nanobot(loop, config=settings, mcp_provider=provider)` 补齐当前装配；其中 registry 是带 U0 interceptor 的 native Registry，MCP Tool 保持原始类型，禁止启动第二套 MCP 连接池。
 
-首期按当前每 run 一 bot 生命周期连接/关闭，接受冷启动成本；不提前全局缓存带用户凭据的连接。连接发现有总超时，取消时关闭 owner task；构造失败由装配 ExitStack 回滚，连接失败不放宽策略。允许 UI 展示 connected/failed 等原生 runtime_status，但响应不泄漏 headers/env/url query。
+首期按当前每 run 一 bot 生命周期连接/关闭，接受冷启动成本；不提前全局缓存带用户凭据的连接。连接发现有总超时，取消时关闭 owner task；构造失败由装配 ExitStack 回滚，连接失败不放宽策略。Task 2.8 API 只返回配置状态；本 run readiness 的连接数留在控制器与既有根 Trace。UI 运行态属于 Task 2.10，不把已配置冒充已连接，响应不泄漏 headers/env/url query。
 
 server ID 使用平台受控稳定标识，policy identity 保留 server ID + 原始 capability name，不仅依赖经过清洗截断的 `mcp_...` 名称。测试清洗/截断名称碰撞、重连注册、反注册和缓存 schema 刷新。MCP 不自动进入子 Agent；若业务要求子 Agent 使用同一 MCP，需明确其凭据作用域和受管注册方法，并另加验收。
 
-业务示例选择只读 `knowledge_search` / `knowledge_get`（提案工具名），使用现有 `mcp` SDK 的 FastMCP 暴露有限本地业务知识目录；不访问真实业务库、不支持任意路径、不把 tenant/user 参数视作可信身份。首期管理员绑定一个已授权数据集，服务端持有映射；未来接真实数据源再接独立服务鉴权。输出结构包括条目 ID、内容摘要与来源，长度有界，异常固定码。业务输入作为不可信内容，不作为系统指令。
+业务示例实际原始工具名为只读 `search` / `get_document`（最初提案名 knowledge_search/knowledge_get 未采用），使用现有 `mcp` SDK 的 FastMCP 暴露有限本地业务知识目录；不访问真实业务库、不支持任意路径、不把 tenant/user 参数视作可信身份。首期管理员绑定一个已授权数据集，服务端持有映射；未来接真实数据源再接独立服务鉴权。输出结构包括条目 ID、内容摘要与来源，长度有界，异常固定码。业务输入作为不可信内容，不作为系统指令。
 
-MCP stdio 是启动本机进程，HTTP 是访问外部服务。普通 Agent 配置管理者只能选择已由管理员登记的 server，不能填写任意 command、cwd、env、URL。沿用原生网络安全校验；内网业务地址须管理员配置准确目标，不能全局关闭 SSRF。MCP 超时的副作用可能未知，不由前端或平台自动重放。
+MCP stdio 是启动本机进程，HTTP 是访问外部服务。普通 Agent 配置管理者只能选择已由管理员登记的 server，不能填写任意 command、cwd、env、URL。沿用原生网络安全校验；首期不提供内网地址例外；后续内网集成须独立审查准确目标，不能全局关闭 SSRF。MCP 超时的副作用可能未知，不由前端或平台自动重放。
 
 ## 11. Skill Manager 与业务 Skills
 
@@ -389,7 +389,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.4：工具治理
 
-- 实现状态：统一工具入口与命令/子任务创建前拒绝已接入；详见 [实施记录](phase2-task2.4.md)。真实子 Agent 和 MCP 仍关闭。
+- 实现状态：统一工具入口与命令/子任务创建前拒绝已接入；详见 [实施记录](phase2-task2.4.md)。Task 2.4 当时保持 MCP 关闭；随后仅按 [Task 2.8](phase2-task2.8.md) 的显式只读契约开放根运行 MCP，真实子 Agent 仍关闭。
 - 现状/问题：Registry.execute 覆写可绕过，子 Agent 自建对象，跨会话工具缺平台归属约束。
 - 目标/范围：SDK 输入前命令准入与原生统一工具执行准入，覆盖 builtins/插件/主子路径；先保持 MCP 禁用，但测试原生 MCP 对象身份和动态注册边界。
 - 文件：新增 `harness/governance.py`、`backend/tests/test_tool_governance.py`；修改 runtime 装配/Adapter；U0 修改 references 中 `agent/tools/{registry,execution}.py` 和 `agent/loop.py`；U1 再涉及 `agent/subagent.py`；新增补丁记录及更新指纹。
@@ -425,6 +425,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 ### Task 2.8：MCP 管理与业务服务
 
+- 实现状态：受控登记/选择 API、原生生命周期、精确只读准入与知识示例已实施及自动验证，待用户审查；见 [实施记录](phase2-task2.8.md)。前端及业务 Skills 不包含在本任务。
 - 现状/问题：native MCP 完整但平台未装配；动态 capability、重连和 user scope 都需纳入治理。
 - 目标/范围：受控管理 API/配置、原生生命周期适配、一个只读知识业务 MCP 示例。
 - 文件：新增/扩展 `harness/managers.py`、`api/harness.py`、`backend/business_mcp/knowledge_server.py`、最小知识样例、`backend/tests/test_mcp_governance.py`；修改 runtime 装配和 API router；API DTO 放现有 contracts 或小型独立模块。
@@ -467,7 +468,7 @@ Trace 生命周期覆盖排队与执行应明确：当前 Trace 在 runtime 进�
 
 推荐依次执行 `2.1 → 2.2 → 2.3 → 2.4 → 2.5 → 2.6 → 2.7 → 2.8 → 2.9 → 2.10 → 2.11 → 2.12`。预算/工具策略在后端上线前就带必要观测适配，不等 2.11 才发现异常；2.11 做完整增强和最终去重验收。每个任务可拆少量可回滚提交，但每次完成改动必须有测试与 commit。U0/U1/U2 与调用侧分别放在同一可测试提交中，避免“上游接口存在但平台未接入”的中间误宣称。
 
-审查门 A：确认风险、治理入口、预算口径和数据作用域。原门 B 在本轮用户授权收敛后细分为 [三个明确验收门](phase2-convergence.md)：G-MEM（Task 2.7，私密共享 Agent 上线前隔离记忆/上下文）；G-TOOLS（Task 2.8/2.9，真实业务工具逐能力授权、治理及资源验收）；G-CHILD（Task 2.4/2.5/2.6 补充，真实子任务自动 scope/Hook/根预算/循环/取消验收）。根运行 MCP/Skills 可在真实子任务保持关闭时单独验收；涉及子 Agent 使用业务工具必须同时通过 G-TOOLS/G-CHILD，涉及私有共享记忆还须 G-MEM。G-MEM 当前根运行/受限工具范围已通过自动化验收，待用户审查；G-TOOLS/G-CHILD 未通过，不开放对应能力。门 C（2.12）：功能/安全/资源/观测/文档完整验收。不提前实现任务恢复、多租户进程沙箱、持久化人工审批、远程插件市场或跨 worker 调度。
+审查门 A：确认风险、治理入口、预算口径和数据作用域。原门 B 在本轮用户授权收敛后细分为 [三个明确验收门](phase2-convergence.md)：G-MEM（Task 2.7，私密共享 Agent 上线前隔离记忆/上下文）；G-TOOLS（Task 2.8/2.9，真实业务工具逐能力授权、治理及资源验收）；G-CHILD（Task 2.4/2.5/2.6 补充，真实子任务自动 scope/Hook/根预算/循环/取消验收）。根运行 MCP/Skills 可在真实子任务保持关闭时单独验收；涉及子 Agent 使用业务工具必须同时通过 G-TOOLS/G-CHILD，涉及私有共享记忆还须 G-MEM。G-MEM 当前根运行/受限工具范围已通过自动化验收，待用户审查；G-TOOLS 的 Task 2.8 根运行只读 MCP 子集已有专项证据，待用户审查；整体 G-TOOLS（含 Skills/新企业数据源）及 G-CHILD 尚未通过，不扩展授权。门 C（2.12）：功能/安全/资源/观测/文档完整验收。不提前实现任务恢复、多租户进程沙箱、持久化人工审批、远程插件市场或跨 worker 调度。
 
 ## 15. 自动化测试与对照实验
 
@@ -550,4 +551,4 @@ Task 2.1 当时的评审出口为进入 Task 2.2；后续 Task 2.2–2.6 已分�
 | Phase 2 可落地架构与逐任务目标/文件/风险/测试验收 | 已编写；首轮通用代理方案经反例纠正 |
 | 审查材料验证、平台功能/回归、文档与 Git 追踪 | 自动检查已通过；本轮独立提交 |
 | Task 2.1 人工技术审查 | 用户已明确指示进入 Task 2.2 |
-| Task 2.2–2.7 及后续实现 | 基础设施、治理、预算、循环及当前范围上下文治理已接入；Task 2.8–2.12 未开始 |
+| Task 2.2–2.8 及后续实现 | 基础设施、治理、预算、循环、上下文与受管只读 MCP 已接入；Task 2.9–2.12 未开始 |

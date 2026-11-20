@@ -85,6 +85,13 @@ class RunOutcome:
 
 
 @dataclass(frozen=True, slots=True)
+class MCPConnectionSnapshot:
+    configured: int = 0
+    connected: int = 0
+    failed: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class RunSnapshot:
     context: RunContext
     state: RunState
@@ -99,6 +106,7 @@ class RunSnapshot:
     budget: BudgetSnapshot
     stop_reason: StopReason | None
     loops: LoopSnapshot
+    mcp: MCPConnectionSnapshot
 
 
 # The binding is per Task; the root controller is explicitly shared by child
@@ -148,6 +156,7 @@ class RunController:
         self._lifecycle_counts: dict[LifecyclePhase, int] = {}
         self._lifecycle_sequence = 0
         self._observer_failures = 0
+        self._mcp = MCPConnectionSnapshot()
 
     @property
     def context(self) -> RunContext:
@@ -250,7 +259,21 @@ class RunController:
                 self.budget.snapshot(),
                 self._stop_reason,
                 self.loops.snapshot(),
+                self._mcp,
             )
+
+    def record_mcp_status(self, configured: int, connected: int, failed: int) -> None:
+        if (
+            any(
+                type(n) is not int or n < 0 or n > 8
+                for n in (configured, connected, failed)
+            )
+            or connected + failed != configured
+        ):
+            raise ValueError("Invalid MCP readiness status")
+        with self._lock:
+            if self._outcome is None:
+                self._mcp = MCPConnectionSnapshot(configured, connected, failed)
 
     def observe(self, phase: LifecyclePhase, iteration: int | None = None) -> None:
         """Record bounded native lifecycle facts, never SDK payloads or IDs."""

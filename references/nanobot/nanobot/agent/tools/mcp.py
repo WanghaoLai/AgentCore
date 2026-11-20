@@ -722,6 +722,7 @@ class MCPToolWrapper(_MCPWrapperBase):
         # This trusts the server's contract; it is not client-side deduplication
         # and does not change tool permissions or concurrency classification.
         annotations = getattr(tool_def, "annotations", None)
+        self._read_only_hint = annotations is not None and annotations.readOnlyHint is True
         self._set_mcp_connection(
             session, server_name,
             replay_safe=annotations is not None and (
@@ -732,6 +733,11 @@ class MCPToolWrapper(_MCPWrapperBase):
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def mcp_identity(self) -> tuple[str, str, str, bool]:
+        """Stable raw capability identity; independent of the model-facing alias."""
+        return "tool", self._server_name, self._original_name, self._read_only_hint
 
     @property
     def description(self) -> str:
@@ -850,6 +856,10 @@ class MCPResourceWrapper(_MCPWrapperBase):
         return self._name
 
     @property
+    def mcp_identity(self) -> tuple[str, str, str, bool]:
+        return "resource", self._server_name, str(self._uri), True
+
+    @property
     def description(self) -> str:
         return self._description
 
@@ -922,6 +932,10 @@ class MCPPromptWrapper(_MCPWrapperBase):
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def mcp_identity(self) -> tuple[str, str, str, bool]:
+        return "prompt", self._server_name, self._prompt_name, True
 
     @property
     def description(self) -> str:

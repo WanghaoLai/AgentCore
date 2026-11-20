@@ -455,11 +455,17 @@ def test_mcp_identity_reconnect_refresh_and_cleanup_survive_governed_registry(
             prompt = MCPPromptWrapper(object(), server, Prompt(name="workflow"))
             for tool in (raw, resource, prompt):
                 registry.register(tool)
-                assert registry.get(tool.name) is tool
+                assert registry.get(tool.name) is None
                 assert _tool_belongs_to_server(tool, tool.name, server)
-                assert (
-                    await registry.execute(tool.name, {})
-                ).error_code == "policy_denied"
+                assert (await registry.execute(tool.name, {})).is_error
+                with pytest.raises(ToolExecutionAborted):
+                    await registry.execute_prepared(tool, {})
+            # Native identity/reconnect stays intact without a platform grant;
+            # the separate raw registry is not a platform execution endpoint.
+            registry = ToolRegistry()
+            for tool in (raw, resource, prompt):
+                registry.register(tool)
+                assert registry.get(tool.name) is tool
             provider = MCPProvider({server: MCPServerConfig()}, registry)
             provider._attach_reconnect_handlers([server])
             assert raw._reconnect is not None

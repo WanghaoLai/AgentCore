@@ -12,7 +12,15 @@ from uuid import UUID
 TOOL_BLOCK_REASONS = frozenset({"policy", "loop", "input", "budget", "state"})
 COMPACTION_PHASES = frozenset({"started", "succeeded", "failed", "cancelled"})
 NUMBERS = (
-    {"duration_ms", "input_tokens", "output_tokens", "total_tokens"}
+    {
+        "duration_ms",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "mcp_configured",
+        "mcp_connected",
+        "mcp_failed",
+    }
     | {"tool_blocked_" + reason for reason in TOOL_BLOCK_REASONS}
     | {"context_compactions_" + phase for phase in COMPACTION_PHASES}
 )

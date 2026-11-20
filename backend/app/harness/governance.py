@@ -5,6 +5,7 @@ from collections.abc import Callable
 from nanobot.agent.execution_policy import ExecutionControlError
 from nanobot.agent.tools.base import ToolResult
 from nanobot.agent.tools.context import current_request_context
+from nanobot.agent.tools.mcp import MCPPromptWrapper, MCPResourceWrapper, MCPToolWrapper
 from nanobot.agent.tools.message import MessageTool
 from nanobot.agent.tools.registry import ToolExecutionAborted, ToolRegistry
 
@@ -49,9 +50,14 @@ class NativeCommandDenied(ToolExecutionAborted):
 class ToolGovernance:
     """One root run's fail-closed policy; no raw Tool proxies or second registry."""
 
-    def __init__(self, controller: RunController, *, tool_observer=None):
+    def __init__(
+        self, controller: RunController, *, tool_observer=None, mcp_grants=frozenset()
+    ):
         self.controller = controller
         self._tool_observer = tool_observer
+        self._mcp_grants = frozenset(mcp_grants)
+        self._mcp_binding = None
+        self.mcp_secrets = frozenset()
         self._command_name: Callable[[str], str | None] | None = None
 
     def bind_commands(self, command_name: Callable[[str], str | None]) -> None:
@@ -78,7 +84,64 @@ class ToolGovernance:
 
     def registry(self) -> ToolRegistry:
         self._require_run()
-        return ToolRegistry(execution_interceptor=self.execute)
+        return ToolRegistry(
+            execution_interceptor=self.execute, registration_filter=self._registration
+        )
+
+    @staticmethod
+    def _mcp_identity(tool):
+        if type(tool) in {MCPToolWrapper, MCPResourceWrapper, MCPPromptWrapper}:
+            return tool.mcp_identity
+        return None
+
+    def _registration(self, registry, tool):
+        context = self._require_run()
+        identity = self._mcp_identity(tool)
+        previous = self._mcp_identity(registry.get(tool.name))
+        if identity is not None:
+            if (
+                context.parent_scope_id is not None
+                or not identity[3]
+                or identity[:3] not in self._mcp_grants
+            ):
+                return False
+            if registry.get(tool.name) is not None and previous != identity:
+                self._unavailable()
+        elif previous is not None:
+            self._unavailable()
+        return True
+
+    def bind_mcp(self, provider, registry, secrets):
+        if self._mcp_binding is not None:
+            self._unavailable()
+        self._mcp_binding = provider, registry
+        self.mcp_secrets = frozenset(secrets)
+
+    async def prepare_mcp(self):
+        self._require_run()
+        if self._mcp_binding is None:
+            return
+        provider, registry = self._mcp_binding
+        try:
+            await provider.connect()
+        finally:
+            configured = len(provider.configured_server_names)
+            connected = len(provider.connected_server_names)
+            self.controller.record_mcp_status(
+                configured, connected, configured - connected
+            )
+        self._require_run()
+        present = {
+            identity[:3]
+            for name in registry.tool_names
+            if (identity := self._mcp_identity(registry.get(name))) is not None
+        }
+        if (
+            provider.connected_server_names != provider.configured_server_names
+            or not self._mcp_grants.issubset(present)
+        ):
+            self.controller.record_stop(StopReason.SETUP_FAILED)
+            raise GovernanceUnavailable("Selected MCP capabilities are unavailable")
 
     def check_input(self, message: str) -> None:
         try:
@@ -125,8 +188,18 @@ class ToolGovernance:
         context = self._require_run()
         if tool.name in context.policy.denied_tools:
             return False
+        identity = self._mcp_identity(tool)
+        if identity is not None:
+            native = current_request_context()
+            return bool(
+                context.parent_scope_id is None
+                and identity[3]
+                and identity[:3] in self._mcp_grants
+                and native is not None
+                and native.session_key == f"agentcore:{context.session_id}"
+            )
         # Exact audited native type and name: a plugin with the same name or a
-        # subclass is not implicitly trusted. MCP and all other tools stay closed.
+        # subclass is not implicitly trusted. Other native tools stay closed.
         if type(tool) is not MessageTool or tool.name != "message":
             return False
         native = current_request_context()
@@ -155,11 +228,14 @@ class ToolGovernance:
                 "Tool is not available for this run", error_code="policy_denied"
             )
         try:
+            identity = self._mcp_identity(tool)
             admission = self.controller.loops.before(
                 self._require_run().scope_id,
-                f"{type(tool).__module__}.{type(tool).__qualname__}:{tool.name}",
+                str(identity[:3])
+                if identity
+                else f"{type(tool).__module__}.{type(tool).__qualname__}:{tool.name}",
                 params,
-                read_only=bool(tool.read_only),
+                read_only=identity[3] if identity else bool(tool.read_only),
             )
         except FingerprintLimitError:
             self._blocked("input")

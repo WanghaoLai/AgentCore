@@ -27,7 +27,7 @@ def is_tool_error_result(result: Any) -> bool:
     return isinstance(result, ToolResult) and result.is_error
 
 
-class ToolExecutionAborted(RuntimeError):
+class ToolExecutionAborted(RuntimeError):  # noqa: N818 - Preserve the public extension name.
     """Execution control must propagate instead of becoming a model-visible error."""
 
 
@@ -41,13 +41,19 @@ class ToolRegistry:
     Allows dynamic registration and execution of tools.
     """
 
-    def __init__(self, *, execution_interceptor: ExecutionInterceptor | None = None):
+    def __init__(
+        self, *, execution_interceptor: ExecutionInterceptor | None = None,
+        registration_filter: Callable[[ToolRegistry, Tool], bool] | None = None,
+    ):
         self._execution_interceptor = execution_interceptor
+        self._registration_filter = registration_filter
         self._tools: dict[str, Tool] = {}
         self._cached_definitions: list[dict[str, Any]] | None = None
 
     def register(self, tool: Tool) -> None:
         """Register a tool."""
+        if self._registration_filter is not None and not self._registration_filter(self, tool):
+            return
         self._tools[tool.name] = tool
         self._cached_definitions = None
 
@@ -205,7 +211,10 @@ class ToolRegistry:
 
     def restricted(self, disabled_names: Collection[str]) -> ToolRegistry:
         """Copy visibility while retaining native objects and execution control."""
-        registry = ToolRegistry(execution_interceptor=self._execution_interceptor)
+        registry = ToolRegistry(
+            execution_interceptor=self._execution_interceptor,
+            registration_filter=self._registration_filter,
+        )
         for name, tool in self._tools.items():
             if name not in disabled_names:
                 registry.register(tool)

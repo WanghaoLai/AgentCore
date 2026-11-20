@@ -136,6 +136,7 @@ class RunTrace:
         self.tools = {}
         self.tool_blocks = {}
         self.compactions = {}
+        self.mcp = {}
         self.started = perf_counter()
         self.finished = False
         self.trace_id = None
@@ -249,6 +250,19 @@ class RunTrace:
         name = "context_compactions_" + phase
         self.compactions[name] = self.compactions.get(name, 0) + 1
 
+    def mcp_status(self, configured, connected, failed):
+        if self.finished:
+            return
+        if (
+            all(type(n) is int and 0 <= n <= 8 for n in (configured, connected, failed))
+            and connected + failed == configured
+        ):
+            self.mcp = {
+                "mcp_configured": configured,
+                "mcp_connected": connected,
+                "mcp_failed": failed,
+            }
+
     @staticmethod
     def end_span(span, status, usage=None, duration_ms=None, *, metadata=None):
         if span is None:
@@ -322,7 +336,7 @@ class RunTrace:
             status,
             usage,
             int((perf_counter() - self.started) * 1000),
-            metadata={**self.tool_blocks, **self.compactions},
+            metadata={**self.tool_blocks, **self.compactions, **self.mcp},
         )
         if self.trace_id:
             self.service.active.discard(int(self.trace_id, 16))

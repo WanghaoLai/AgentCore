@@ -309,6 +309,24 @@ def test_native_compaction_recorder_is_fixed_bounded_and_fails_open(caplog):
     assert failures == [True] and private not in caplog.text
 
 
+def test_mcp_status_uses_fixed_counts_and_cannot_change_after_trace_finish():
+    trace = RunTrace(
+        Observability(
+            Settings(_env_file=None, observability_enabled=False), key="test"
+        ),
+        RunRequest("controlled", "session"),
+    )
+    trace.mcp_status(2, 1, 1)
+    expected = {"mcp_configured": 2, "mcp_connected": 1, "mcp_failed": 1}
+    assert trace.mcp == expected
+    for values in ((True, 1, 0), (1, 2, -1), (1, 0, 0), (9, 9, 0), ("private", 0, 0)):
+        trace.mcp_status(*values)
+        assert trace.mcp == expected
+    trace.finish("completed")
+    trace.mcp_status(0, 0, 0)
+    assert trace.mcp == expected
+
+
 def test_optional_dependency_failure_does_not_break_startup(monkeypatch):
     import builtins
 
@@ -383,6 +401,10 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
                 "langfuse.observation.metadata.context_compactions_succeeded": 1,
                 "langfuse.observation.metadata.context_compactions_failed": -1,
                 "langfuse.observation.metadata.context_compactions_secret": "private",
+                "langfuse.observation.metadata.mcp_configured": 2,
+                "langfuse.observation.metadata.mcp_connected": 1,
+                "langfuse.observation.metadata.mcp_failed": -1,
+                "langfuse.observation.metadata.mcp_secret": "private",
             },
             start_time=1,
             end_time=2,
@@ -398,6 +420,8 @@ def test_sanitized_spans_are_valid_otlp_without_private_wire_payload():
             "langfuse.observation.metadata.tool_blocked_loop",
             "langfuse.observation.metadata.context_compactions_started",
             "langfuse.observation.metadata.context_compactions_succeeded",
+            "langfuse.observation.metadata.mcp_configured",
+            "langfuse.observation.metadata.mcp_connected",
         }
         assert (
             next(

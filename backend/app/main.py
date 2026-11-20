@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
+from app.api.harness import router as harness_router
 from app.api.models import router as model_router
 from app.api.platform import router as platform_router
 from app.api.streaming import ChatStreamingResponse, event_stream
@@ -62,6 +63,7 @@ app = FastAPI(
 
 app.include_router(platform_router)
 app.include_router(model_router)
+app.include_router(harness_router)
 
 
 @app.exception_handler(RequestValidationError)

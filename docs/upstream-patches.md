@@ -57,3 +57,16 @@ ToolExecutionAborted 是普通 RuntimeError 子类，通过明确的 except 分�
 必要原因：旧的外围 catch 对 str 已会截断，但对多模态 list 直接返回 original_result，磁盘满时长文本块恢复为无界原文。平台只能从 native Hook 观察已完成结果，不能靠返回值替换该结果；另写平台压缩器会重复原生逻辑。因此将回退局限于原生单块函数，不改主循环、摘要算法、配对或正常的完整引用路径。合法 list 的文本块逐个回退，图片/其他块保持结构和原对象，输入不被原地修改；不对任意 list/dict 做 str。read_file 既有豁免和 max_chars<=0 的原生禁用语义保留，平台配置强制正上限。总块数、图像字节和未识别结构的外部工具输入限制仍由未来具体工具契约验收，不宣称此补丁提供通用对象内存沙箱。
 
 修改后仍为 2468 个跟踪文件，SHA-256 为 `a31dfe09c1487cf669c8ee86e6d23e985ec6f8d2adcd3e3ce7d0dbecded210fe`。Learn Claude Code/DeerFlow、许可证及版权不变。平台专项验证 str/list 写盘失败，多模态保留；受影响原生 8 组测试 **186 passed**，命令及其余结果见 [Task 2.7](phase2-task2.7.md)。回滚须同时恢复补丁、指纹和对应验收；不能仅改指纹掩盖源码差异。
+
+## Task 2.8：MCP 原始身份与注册过滤
+
+2026-11-20，输入为 `050b8f1` 的固定快照，nanobot SHA-256 为 `a31dfe09c1487cf669c8ee86e6d23e985ec6f8d2adcd3e3ce7d0dbecded210fe`。仅扩展两个既有文件，不重写 MCP 协议、连接/重连/关闭或 Agent Loop：
+
+- [tools/registry.py](../references/nanobot/nanobot/agent/tools/registry.py)：ToolRegistry 可选同步 registration_filter(registry, tool)，返回 False 时不写入实例/schema 缓存；错误直接传播；restricted 保留同一过滤器。默认 None 兼容原有调用者。平台借此在发现/重连/动态注册前核对能力并防止别名覆盖。已有 ToolExecutionAborted 公开异常名补入 N818 兼容说明，避免为命名规则破坏前期扩展接口。
+- [tools/mcp.py](../references/nanobot/nanobot/agent/tools/mcp.py)：三个原生 wrapper 新增公开 mcp_identity，返回 kind/server_name/原始工具名、URI 或 prompt 名/readonly。Tool readonly 独立保存明确 readOnlyHint=True，Resource/Prompt 为 True；不把 idempotentHint 或原 replay_safe 当作只读权限，不改 Tool.read_only 并发分类。
+
+必要原因：原 native enabled_tools 的工具子集会跳过资源/提示，`["*"]` 才发现全部；执行拦截不能阻止未授权 schema 暴露给模型。原模型别名会清洗/截断，且没有公开 raw identity 接口。覆写私有属性或代理 Tool 会破坏类型/重连契约；新增两个小型公开扩展比复制整个 Client/Registry 更小。平台仍使用原 MCPProvider 的 server_loader 和生命周期，只在同一 Registry 分别核对登记与执行；发现失败不退化为全量授权。
+
+补丁后仍为 2468 个跟踪文件，SHA-256 为 `fc4d31d4d36f89087f3dcb9a100fcd1d30bbd1d9712f0e6e35962d62a22f07aa`。Learn Claude Code/DeerFlow 指纹、许可证和版权不变。原生受影响 14 组回归 **417 passed，0 skipped**，含真实本机 HTTP 重连及默认无 filter 的行为；平台真实 stdio/HTTP、受限视图、碰撞、取消和执行计数见 [Task 2.8](phase2-task2.8.md)。
+
+回滚需整体恢复本任务运行装配、这两处扩展和旧指纹；不允许只移除注册过滤器仍继续装配 MCP。升级上游时核对原始身份来源、readonly 语义、所有 register 调用与 restricted/重连路径，再运行原生和平台协议验收，不能只更新 hash。

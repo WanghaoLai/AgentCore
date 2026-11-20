@@ -1,0 +1,145 @@
+"""MCP registry administration and Agent selection; no raw execution endpoints."""
+
+from uuid import UUID
+
+import anyio
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import Field
+
+from app.api.contracts import Input
+from app.auth import DB, CurrentUser, require_manager
+from app.db.schema import Agent
+from app.harness.managers import MCPConfigError, MCPManager, MCPServerSpec, server_view
+from app.services.resources import can_manage, require_resource_manager, resource
+
+router = APIRouter(prefix="/api/v1")
+
+
+class ServerInput(MCPServerSpec):
+    expected_revision: int = Field(ge=0)
+
+
+class MCPSelectionInput(Input):
+    expected_revision: int = Field(ge=0, strict=True)
+    server_ids: list[UUID] = Field(max_length=8)
+
+
+async def operation(invoke):
+    try:
+        return await anyio.to_thread.run_sync(invoke)
+    except MCPConfigError as error:
+        status = {
+            "revision_conflict": 409,
+            "unknown_server": 404,
+            "invalid_reference": 422,
+            "limit": 422,
+        }.get(error.code, 503)
+        raise HTTPException(status, "MCP configuration is unavailable") from None
+    except (OSError, ValueError):
+        raise HTTPException(503, "MCP configuration is unavailable") from None
+
+
+def manager(request):
+    return MCPManager(request.app.state.settings.data_dir)
+
+
+@router.get("/mcp/servers")
+async def servers(request: Request, identity: CurrentUser):
+    require_manager(identity)
+    document = await operation(lambda: manager(request).read(identity.tenant_id))
+    return {
+        "revision": document.revision,
+        "servers": [server_view(s) for s in document.servers],
+    }
+
+
+async def _save_server(
+    payload: ServerInput,
+    request: Request,
+    identity: CurrentUser,
+    server_id: UUID | None = None,
+):
+    require_manager(identity)
+    revision, server = await operation(
+        lambda: manager(request).save(
+            identity.tenant_id,
+            payload.expected_revision,
+            MCPServerSpec.model_validate(
+                payload.model_dump(exclude={"expected_revision"})
+            ),
+            server_id.hex if server_id else None,
+        )
+    )
+    return {"revision": revision, "server": server_view(server)}
+
+
+@router.post("/mcp/servers", status_code=201)
+async def save_server(payload: ServerInput, request: Request, identity: CurrentUser):
+    return await _save_server(payload, request, identity)
+
+
+@router.put("/mcp/servers/{server_id}")
+async def update_server(
+    server_id: UUID, payload: ServerInput, request: Request, identity: CurrentUser
+):
+    return await _save_server(payload, request, identity, server_id)
+
+
+@router.delete("/mcp/servers/{server_id}")
+async def delete_server(
+    server_id: UUID,
+    request: Request,
+    identity: CurrentUser,
+    revision: int = Query(ge=0),
+):
+    require_manager(identity)
+    updated = await operation(
+        lambda: manager(request).delete(identity.tenant_id, revision, server_id.hex)
+    )
+    return {"revision": updated}
+
+
+@router.get("/agents/{agent_id}/mcp")
+async def agent_mcp(agent_id: UUID, request: Request, identity: CurrentUser, db: DB):
+    agent = await resource(db, Agent, agent_id, identity)
+    document = await operation(lambda: manager(request).read(identity.tenant_id))
+    selected = document.selections.get(agent.id, ())
+    available = {s.id for s in document.servers if s.enabled}
+    return {
+        "revision": document.revision,
+        "server_ids": list(selected),
+        "can_manage": can_manage(agent, identity),
+        "configuration_status": (
+            "unavailable" if any(s not in available for s in selected) else "configured"
+        )
+        if selected
+        else "unselected",
+        "requires_harness": True,
+        "servers": [
+            {"id": s.id, "name": s.name, "enabled": s.enabled} for s in document.servers
+        ],
+    }
+
+
+@router.put("/agents/{agent_id}/mcp")
+async def select_agent_mcp(
+    agent_id: UUID,
+    payload: MCPSelectionInput,
+    request: Request,
+    identity: CurrentUser,
+    db: DB,
+):
+    agent = await resource(db, Agent, agent_id, identity)
+    require_resource_manager(agent, identity)
+    updated = await operation(
+        lambda: manager(request).select(
+            identity.tenant_id,
+            agent.id,
+            payload.expected_revision,
+            tuple(s.hex for s in payload.server_ids),
+        )
+    )
+    return {
+        "revision": updated,
+        "server_ids": list(dict.fromkeys(s.hex for s in payload.server_ids)),
+    }

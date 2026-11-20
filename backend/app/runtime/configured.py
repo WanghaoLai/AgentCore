@@ -94,7 +94,14 @@ def sdk_config(config: RuntimeConfig, *, workspace=None, source=None, policy=Non
 
 
 def build_bot(
-    config, workspace, source, *, trace=None, resource_stack=None, governance=None
+    config,
+    workspace,
+    source,
+    *,
+    trace=None,
+    resource_stack=None,
+    governance=None,
+    mcp_snapshot=None,
 ):
     from nanobot import Nanobot
     from nanobot.agent.hooks import create_file_edit_activity_hook
@@ -109,6 +116,10 @@ def build_bot(
         source=source,
         policy=governance.controller.context.policy if governance else None,
     )
+    mcp_secrets = frozenset()
+    if mcp_snapshot is not None and mcp_snapshot.servers:
+        servers, mcp_secrets = mcp_snapshot.native_configs()
+        settings.tools.mcp_servers = servers
     provider = make_provider(settings)
     owner = provider
     if resource_stack is not None:
@@ -123,7 +134,7 @@ def build_bot(
     # The current Anthropic provider doesn't; use its payload-free native observer.
     if trace is not None and trace.span is not None and config.provider == "anthropic":
         provider.set_llm_call_observer(trace.generation)
-    # Same native assembly as Nanobot.from_config; file/image/MCP are disabled above.
+    # Native assembly; file/image stay disabled, MCP only comes from the snapshot.
     loop = AgentLoop.from_config(
         settings,
         hook_factories=[create_file_edit_activity_hook],
@@ -159,6 +170,18 @@ def build_bot(
                 )
             except Exception:  # noqa: BLE001 - Optional context observation fails open.
                 governance.controller.record_observer_failure()
+    if mcp_snapshot is not None and mcp_snapshot.servers:
+        from nanobot.agent.tools.mcp import MCPProvider
+
+        mcp_provider = MCPProvider.from_config(
+            settings,
+            loop.tools,
+            server_loader=lambda: (settings.tools.mcp_servers, settings.network),
+        )
+        if resource_stack is not None:
+            resource_stack.push_async_callback(mcp_provider.aclose)
+        governance.bind_mcp(mcp_provider, loop.tools, mcp_secrets)
+        return Nanobot(loop, config=settings, mcp_provider=mcp_provider)
     return Nanobot(loop, config=settings)
 
 
@@ -192,6 +215,9 @@ class ConfiguredNanobotRuntime:
         self.observability = observability
         self.harness = HarnessConfig.model_validate({} if harness is None else harness)
         self._quarantine = None
+        from app.harness.managers import MCPManager
+
+        self.mcp_manager = MCPManager(data_dir)
 
     def _new_controller(self, request):
         if not self.harness.enabled:
@@ -257,8 +283,13 @@ class ConfiguredNanobotRuntime:
                     if controller:
                         from app.harness.governance import ToolGovernance
 
+                        mcp_snapshot = self.mcp_manager.snapshot(
+                            config.tenant_id, config.agent_id
+                        )
                         governance = ToolGovernance(
-                            controller, tool_observer=_tool_observer(trace, controller)
+                            controller,
+                            tool_observer=_tool_observer(trace, controller),
+                            mcp_grants=mcp_snapshot.grants,
                         )
                     location = runtime_location(self.data_dir, run)
                     workspace, path = location.workspace, location.source
@@ -275,6 +306,11 @@ class ConfiguredNanobotRuntime:
                             resource_stack=assembly,
                             **({"trace": trace} if trace else {}),
                             **({"governance": governance} if governance else {}),
+                            **(
+                                {"mcp_snapshot": mcp_snapshot}
+                                if governance and mcp_snapshot.servers
+                                else {}
+                            ),
                         )
                         # Nanobot now owns the complete loop/provider assembly.
                         assembly.pop_all()
@@ -308,11 +344,33 @@ class ConfiguredNanobotRuntime:
                         bot,
                         secrets=self.secrets
                         | credential_values(dict(os.environ))
+                        | (governance.mcp_secrets if governance else frozenset())
                         | ({key} if key else set()),
                         trace=trace,
                         controller=controller,
                         governance=governance,
                     )
+                    if governance is not None and mcp_snapshot.servers:
+                        with controller.activate():
+                            # Reject before starting any MCP transport. The SDK
+                            # repeats admission at its input boundary.
+                            governance.check_input(run.message)
+                        try:
+                            with controller.activate():
+                                await controller.resources.execute(
+                                    governance.prepare_mcp
+                                )
+                        finally:
+                            if trace is not None:
+                                try:
+                                    status = controller.snapshot().mcp
+                                    trace.mcp_status(
+                                        status.configured,
+                                        status.connected,
+                                        status.failed,
+                                    )
+                                except Exception:  # noqa: BLE001 - Optional telemetry fails open.
+                                    controller.record_observer_failure()
                     if controller:
                         from app.harness.knowledge import (
                             read_shared_knowledge,
@@ -447,12 +505,18 @@ class ConfiguredNanobotRuntime:
                 finally:
                     with anyio.CancelScope(shield=True):
                         await source.aclose()
-        except Exception:  # Setup failures use the fixed public error contract.
+        except Exception as error:
+            # Setup failures use the fixed public error contract.
             if interrupted:
                 # A cleanup error must not make a closing async generator yield.
                 raise
             status = "failed"
             terminal = RunEvent.failed(request)
+            if controller:
+                from app.harness.governance import NativeCommandDenied
+
+                if isinstance(error, NativeCommandDenied):
+                    terminal = RunEvent.command_denied(request)
         finally:
             # Closing at the first public yield never enters adapter().
             if controller:

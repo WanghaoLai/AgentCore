@@ -262,6 +262,231 @@ def test_auth_rbac_validation_and_current_membership(platform):
     asyncio.run(scenario())
 
 
+def test_mcp_management_rbac_revisions_selection_and_safe_projection(platform):
+    from app.db.schema import Agent
+
+    async def scenario():
+        async with platform() as (client, tokens, factory, tenant, _users):
+            _, agent, _ = await create_graph(client, tokens["owner"])
+            base = "/api/v1/mcp/servers"
+            selected = "/api/v1/agents/" + agent["id"] + "/mcp"
+            values = {
+                "expected_revision": 0,
+                "name": "Published knowledge",
+                "transport": "knowledge",
+                "tools": ["search", "get_document"],
+            }
+            for role in ("member", "viewer"):
+                assert (
+                    await client.post(base, headers=tokens[role], json=values)
+                ).status_code == 403
+                assert (await client.get(base, headers=tokens[role])).status_code == 403
+                assert (
+                    await client.get(selected, headers=tokens[role])
+                ).status_code == 404
+            created = await client.post(base, headers=tokens["owner"], json=values)
+            assert created.status_code == 201, created.text
+            server_id = created.json()["server"]["id"]
+            assert created.json()["revision"] == 1
+            stale = await client.post(base, headers=tokens["owner"], json=values)
+            assert stale.status_code == 409
+            assert (
+                await client.put(
+                    selected,
+                    headers=tokens["owner"],
+                    json={"expected_revision": 1, "server_ids": [str(uuid4())]},
+                )
+            ).status_code == 404
+            chosen = await client.put(
+                selected,
+                headers=tokens["owner"],
+                json={"expected_revision": 1, "server_ids": [server_id]},
+            )
+            assert chosen.status_code == 200 and chosen.json()["revision"] == 2
+            current = await client.get(selected, headers=tokens["owner"])
+            assert current.json()["configuration_status"] == "configured"
+            assert current.json()["requires_harness"] is True
+            # Existing tenant-shared Agent: readers can inspect selection, but
+            # neither a member nor viewer can change the administrator's grants.
+            async with factory() as db:
+                (await db.get(Agent, agent["id"])).owner_user_id = None
+                await db.commit()
+            for role in ("member", "viewer"):
+                visible = await client.get(selected, headers=tokens[role])
+                assert visible.status_code == 200 and not visible.json()["can_manage"]
+                assert (
+                    await client.put(
+                        selected,
+                        headers=tokens[role],
+                        json={"expected_revision": 2, "server_ids": []},
+                    )
+                ).status_code == 403
+            reference = (
+                "env:AGENTCORE_MCP_" + tenant.replace("-", "").upper() + "_SOURCE_TOKEN"
+            )
+            remote = {
+                "expected_revision": 2,
+                "name": "remote",
+                "transport": "https",
+                "url": "https://mcp.example.test/mcp",
+                "authorization_ref": reference,
+                "tools": ["read"],
+            }
+            added = await client.post(base, headers=tokens["owner"], json=remote)
+            assert added.status_code == 201, added.text
+            assert added.json()["server"]["has_authorization"] is True
+            for response in (added, await client.get(base, headers=tokens["owner"])):
+                assert (
+                    reference not in response.text and "https://" not in response.text
+                )
+            invalid = {**values, "expected_revision": 3, "command": "secret-command"}
+            rejected = await client.post(base, headers=tokens["owner"], json=invalid)
+            assert rejected.status_code == 422 and "secret-command" not in rejected.text
+            disabled = await client.put(
+                base + "/" + server_id,
+                headers=tokens["owner"],
+                json={**values, "expected_revision": 3, "enabled": False},
+            )
+            assert disabled.status_code == 200
+            assert (await client.get(selected, headers=tokens["owner"])).json()[
+                "configuration_status"
+            ] == "unavailable"
+            deleted = await client.delete(
+                base + "/" + server_id, headers=tokens["owner"], params={"revision": 4}
+            )
+            assert deleted.status_code == 200 and deleted.json()["revision"] == 5
+            assert (await client.get(selected, headers=tokens["owner"])).json()[
+                "server_ids"
+            ] == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_http_selected_business_mcp_reaches_native_sdk_and_public_history(
+    platform, tmp_path, monkeypatch, streaming
+):
+    from app.harness import HarnessConfig
+    from app.runtime.configured import ConfiguredNanobotRuntime
+    from nanobot.providers import factory
+    from nanobot.providers.base import (
+        LLMProvider,
+        LLMResponse,
+        LLMUsage,
+        ToolCallRequest,
+    )
+
+    providers = []
+
+    class Provider(LLMProvider):
+        def __init__(self):
+            super().__init__(provider_name="custom")
+            self.calls = 0
+            self.closed = False
+
+        def get_default_model(self):
+            return "controlled-model"
+
+        async def chat(self, **kwargs):
+            self.calls += 1
+            tools = [
+                t["function"]["name"]
+                for t in kwargs["tools"]
+                if t["function"]["name"].startswith("mcp_")
+            ]
+            assert len(tools) == 1 and tools[0].endswith("_get_document")
+            if self.calls == 1:
+                return LLMResponse(
+                    content=None,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="lookup",
+                            name=tools[0],
+                            arguments={"document_id": "harness-overview"},
+                        )
+                    ],
+                    finish_reason="tool_calls",
+                    usage=LLMUsage.reported(input_tokens=10, output_tokens=2),
+                )
+            assert "knowledge://" in str(kwargs["messages"][-1]["content"])
+            return LLMResponse(
+                content="Verified citation: knowledge://"
+                + tools[0][4:-13]
+                + "/documents/harness-overview",
+                usage=LLMUsage.reported(input_tokens=10, output_tokens=2),
+            )
+
+        async def aclose(self):
+            self.closed = True
+
+    def make(settings):
+        provider = Provider()
+        provider.generation = settings.resolve_preset().to_generation_settings()
+        providers.append(provider)
+        return provider
+
+    monkeypatch.setattr(factory, "make_provider", make)
+
+    async def scenario():
+        runtime = ConfiguredNanobotRuntime(
+            tmp_path, harness=HarnessConfig(enabled=True)
+        )
+        async with platform(runtime) as (client, tokens, _, _tenant, _users):
+            _, agent, session = await create_graph(client, tokens["owner"])
+            created = await client.post(
+                "/api/v1/mcp/servers",
+                headers=tokens["owner"],
+                json={
+                    "expected_revision": 0,
+                    "name": "Published knowledge",
+                    "transport": "knowledge",
+                    "tools": ["get_document"],
+                },
+            )
+            assert created.status_code == 201, created.text
+            chosen = await client.put(
+                "/api/v1/agents/" + agent["id"] + "/mcp",
+                headers=tokens["owner"],
+                json={
+                    "expected_revision": 1,
+                    "server_ids": [created.json()["server"]["id"]],
+                },
+            )
+            assert chosen.status_code == 200, chosen.text
+            response = await client.post(
+                "/api/v1/chat/stream" if streaming else "/api/v1/chat",
+                headers=tokens["owner"],
+                json={
+                    "session_id": session["id"],
+                    "message": "Find published knowledge",
+                },
+            )
+            assert response.status_code == 200, response.text
+            assert "Verified citation: knowledge://" in response.text
+            if streaming:
+                assert (
+                    "event: run.completed" in response.text
+                    and "event: run.failed" not in response.text
+                )
+            history = await client.get(
+                "/api/v1/sessions/" + session["id"] + "/messages",
+                headers=tokens["owner"],
+            )
+            assert (
+                history.status_code == 200
+                and "Verified citation: knowledge://" in history.text
+            )
+            other = await client.get(
+                "/api/v1/sessions/" + session["id"] + "/messages",
+                headers=tokens["member"],
+            )
+            assert other.status_code == 404
+            assert providers[-1].closed and providers[-1].calls == 2
+            assert not runtime._lock.locked() and runtime._quarantine is None
+
+    asyncio.run(scenario())
+
+
 def test_crud_stream_history_and_cross_user_access(platform):
     async def scenario():
         async with platform() as (client, tokens, _factory, tenant, users):
