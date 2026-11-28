@@ -229,6 +229,10 @@ class ConfiguredNanobotRuntime:
 
         self.mcp_manager = MCPManager(data_dir)
 
+    @property
+    def quarantined(self) -> bool:
+        return self._quarantine is not None
+
     def _new_controller(self, request):
         policy = self.harness
         if request.task_id is not None:
@@ -316,6 +320,7 @@ class ConfiguredNanobotRuntime:
                             if mcp_snapshot
                             else frozenset(),
                             model_only=run.task_id is not None,
+                            model_admission=run.model_admission,
                         )
                     location = runtime_location(self.data_dir, run)
                     workspace, path = location.workspace, location.source

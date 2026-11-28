@@ -98,3 +98,5 @@ data: {"type":"text.delta","task_id":"…","session_id":"…","run_id":"…","ge
 Task 生命周期事件与对应状态同事务提交。Worker 会脱敏并合并文本增量，单条 `text.delta` 最多 4096 个 Unicode 字符。任务成功后，完整最终回答从受保护的会话消息接口读取。订阅使用短 MySQL 事务，并在每个查询批次重新验证身份。单连接最多 5 分钟，到达 JWT 有效期也会结束。离开页面或断线只关闭订阅，Worker 按已领取的任务继续运行。
 
 前端 `subscribeTaskEvents` 复用 UTF-8 SSE 解码器。它按 ID 去重，网络断开或服务端短时异常时以退避间隔发起 GET 重连。应用应在事件处理完成后保存其 ID。任务终态会结束客户端订阅。 [Task 3.4 验收记录](phase3-task3.4.md) · [HTML SSE 标准](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header)
+
+显式取消使用 `POST /api/v1/tasks/{task_id}/cancel`，请求包含当前的 `generation` 和 `run_id`。运行中的任务返回 202，可继续订阅 `task.cancellation_requested`、`task.cancelled` 或 `task.needs_review`。 [Task 3.5 生命周期](phase3-task3.5.md)

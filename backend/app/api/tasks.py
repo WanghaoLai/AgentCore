@@ -11,7 +11,8 @@ from app.api.streaming import EventStreamingResponse
 from app.auth import DB, CurrentUser
 from app.services.credentials import vault
 from app.tasks.events import task_event_stream, validate_cursor
-from app.tasks.service import submission_view, submit_task, task_detail
+from app.tasks.service import cancel_task, submission_view, submit_task, task_detail
+from app.tasks.state import TaskStatus
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
@@ -19,6 +20,11 @@ router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 class SubmitTask(Input):
     agent_id: UUID
     message: str = Field(min_length=1, max_length=20000, repr=False)
+
+
+class CancelTask(Input):
+    generation: int = Field(strict=True, ge=1, le=2**32 - 1)
+    run_id: UUID
 
 
 def task_settings(request):
@@ -60,6 +66,29 @@ async def detail(
     task_settings(request)
     response.headers["Cache-Control"] = "no-store"
     return await task_detail(db, identity, str(task_id))
+
+
+@router.post("/{task_id}/cancel")
+async def cancel(
+    task_id: UUID,
+    payload: CancelTask,
+    request: Request,
+    response: Response,
+    identity: CurrentUser,
+    db: DB,
+):
+    task_settings(request)
+    result = await cancel_task(
+        db,
+        identity,
+        str(task_id),
+        generation=payload.generation,
+        run_id=str(payload.run_id),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    if result["status"] == TaskStatus.CANCELLING:
+        response.status_code = 202
+    return result
 
 
 @router.get("/{task_id}/events", response_class=EventStreamingResponse)

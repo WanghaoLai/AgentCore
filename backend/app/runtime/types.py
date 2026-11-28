@@ -1,4 +1,5 @@
 # 定义 AgentCore 自己的运行时输入及输出
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
@@ -35,6 +36,9 @@ class RunRequest:
     user_id: str | None = field(default=None, repr=False)
     visible_history: tuple[HistoryMessage, ...] = field(default=(), repr=False)
     task_id: str | None = None
+    model_admission: Callable[[], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass

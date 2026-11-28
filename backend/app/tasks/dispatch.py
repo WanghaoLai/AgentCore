@@ -201,7 +201,9 @@ class Relay:
                         TaskRun.tenant_id,
                         TaskRun.task_id,
                         TaskRun.generation,
-                        TaskRun.status,
+                        (TaskRun.lease_expires_at <= func.utc_timestamp(6)).label(
+                            "lease_expired"
+                        ),
                     )
                     .where(
                         or_(
@@ -211,24 +213,26 @@ class Relay:
                                 (RunStatus.RUNNING, RunStatus.CANCELLING)
                             )
                             & (TaskRun.lease_expires_at <= func.utc_timestamp(6)),
+                            (TaskRun.status == RunStatus.RUNNING)
+                            & (TaskRun.run_deadline_at <= func.utc_timestamp(6)),
                         )
                     )
                     .order_by(TaskRun.created_at, TaskRun.id)
                     .limit(_BATCH_SIZE)
                 )
             ).all()
-        for tenant_id, task_id, generation, status in candidates:
+        for tenant_id, task_id, generation, lease_expired in candidates:
             try:
                 async with self.sessions.begin() as db:
                     await project_action(
                         db,
                         RunTarget(tenant_id, task_id, generation),
                         TaskAction.TIMEOUT
-                        if status == RunStatus.QUEUED
+                        if not lease_expired
                         else TaskAction.INTERRUPT,
-                        interrupt_reason=None
-                        if status == RunStatus.QUEUED
-                        else TaskReason.LEASE_EXPIRED,
+                        interrupt_reason=TaskReason.LEASE_EXPIRED
+                        if lease_expired
+                        else None,
                     )
             except TaskConflict:
                 pass

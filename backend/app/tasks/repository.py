@@ -51,6 +51,12 @@ class RunTarget:
     generation: int
 
 
+@dataclass(frozen=True, slots=True)
+class OwnedRun:
+    status: RunStatus
+    deadline_elapsed: bool
+
+
 def _require_positive(*durations: timedelta):
     if any(duration <= timedelta(0) for duration in durations):
         raise ValueError("Task time limits must be positive")
@@ -145,6 +151,8 @@ class TaskRepository:
             raise ValueError("Use claim or retry_before_external")
         task, run = await self._lock_current(target)
         now = await self._now()
+        if action == TaskAction.CANCEL and self._deadline(task, run) <= now:
+            action = TaskAction.TIMEOUT
         decision = decide_transition(
             TaskStatus(task.status),
             RunStatus(run.status),
@@ -154,8 +162,6 @@ class TaskRepository:
         )
         if action == TaskAction.TIMEOUT and self._deadline(task, run) > now:
             raise TaskConflict("Execution deadline has not elapsed")
-        if action == TaskAction.CANCEL and self._deadline(task, run) <= now:
-            raise TaskConflict("Execution deadline has elapsed")
         if action in {
             TaskAction.SUCCEED,
             TaskAction.FAIL,
@@ -179,15 +185,55 @@ class TaskRepository:
             await self._close_outbox(run)
         return run
 
-    async def mark_external_start(self, target: RunTarget, *, worker_id: str) -> None:
-        """Commit this boundary before starting external work."""
+    async def renew_lease(
+        self, target: RunTarget, *, worker_id: str, lease: timedelta
+    ) -> OwnedRun:
+        _require_positive(lease)
         task, run = await self._lock_current(target)
         now = await self._now()
         self._require_owner(run, worker_id, now)
-        if task.status != TaskStatus.RUNNING or self._deadline(task, run) <= now:
-            raise TaskConflict("External work may no longer start")
+        view = self._owned_run(task, run, now)
+        if view.status == RunStatus.RUNNING and not view.deadline_elapsed:
+            run.heartbeat_at = now
+            run.lease_expires_at = now + lease
+            await self.db.flush()
+        return view
+
+    async def inspect_owned_run(self, target: RunTarget, *, worker_id: str) -> OwnedRun:
+        task, run = await self._lock_current(target)
+        now = await self._now()
+        self._require_owner(run, worker_id, now)
+        return self._owned_run(task, run, now)
+
+    @classmethod
+    def _owned_run(cls, task, run, now):
+        status = RunStatus(run.status)
+        if (
+            status not in {RunStatus.RUNNING, RunStatus.CANCELLING}
+            or task.status != status
+        ):
+            raise TaskConflict("Run does not accept execution control")
+        return OwnedRun(status, cls._deadline(task, run) <= now)
+
+    async def mark_external_start(self, target: RunTarget, *, worker_id: str) -> None:
+        """Commit this boundary before starting external work."""
+        run = await self._external_run(target, worker_id)
         run.external_start_possible = True
         await self.db.flush()
+
+    async def check_external_admission(self, target: RunTarget, *, worker_id: str):
+        run = await self._external_run(target, worker_id)
+        if not run.external_start_possible:
+            raise TaskConflict("External work has not been admitted")
+
+    async def _external_run(self, target, worker_id):
+        task, run = await self._lock_current(target)
+        now = await self._now()
+        self._require_owner(run, worker_id, now)
+        view = self._owned_run(task, run, now)
+        if view.status != RunStatus.RUNNING or view.deadline_elapsed:
+            raise TaskConflict("External work may no longer start")
+        return run
 
     async def append_text(
         self, target: RunTarget, *, worker_id: str, delta: str

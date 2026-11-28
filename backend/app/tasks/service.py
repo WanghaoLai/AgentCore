@@ -27,7 +27,7 @@ from app.services.credentials import resolve_model_secret
 from app.services.resources import fields, now
 from app.services.runtime_config import agent_runtime_config
 from app.tasks.repository import RunTarget, TaskRepository, TaskSubmission
-from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
+from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason, TaskStatus
 
 
 def _digest(signing_key, purpose, *values):
@@ -173,16 +173,50 @@ def submission_view(task):
     }
 
 
-async def task_detail(db, identity, task_id):
-    task = await db.scalar(
-        select(Task).where(
-            Task.id == task_id,
-            Task.tenant_id == identity.tenant_id,
-            Task.user_id == identity.user_id,
-        )
+async def owned_task(db, identity, task_id, *, lock=False):
+    query = select(Task).where(
+        Task.id == task_id,
+        Task.tenant_id == identity.tenant_id,
+        Task.user_id == identity.user_id,
     )
+    task = await db.scalar(query.with_for_update() if lock else query)
     if task is None:
         raise HTTPException(404, "Task not found")
+    return task
+
+
+async def cancel_task(db, identity, task_id, *, generation, run_id):
+    require_write(identity)
+    task = await owned_task(db, identity, task_id, lock=True)
+    current_run_id = await db.scalar(
+        select(TaskRun.id)
+        .where(
+            TaskRun.tenant_id == task.tenant_id,
+            TaskRun.task_id == task.id,
+            TaskRun.generation == task.current_generation,
+        )
+        .with_for_update()
+    )
+    if generation != task.current_generation or run_id != current_run_id:
+        raise HTTPException(409, "Task execution has changed")
+    if task.status in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
+        try:
+            await project_action(
+                db, RunTarget(task.tenant_id, task.id, generation), TaskAction.CANCEL
+            )
+        except TaskConflict:
+            raise HTTPException(409, "Task state could not be updated") from None
+    await db.commit()
+    return {
+        **submission_view(task),
+        "run_id": run_id,
+        "reason": task.reason,
+        "stop_intent": task.stop_intent,
+    }
+
+
+async def task_detail(db, identity, task_id):
+    task = await owned_task(db, identity, task_id)
     runs = (
         await db.scalars(
             select(TaskRun)
@@ -192,13 +226,15 @@ async def task_detail(db, identity, task_id):
     ).all()
     return {
         **submission_view(task),
-        **fields(task, "agent_id reason created_at deadline_at finished_at"),
+        **fields(
+            task, "agent_id reason stop_intent created_at deadline_at finished_at"
+        ),
         "last_event_seq": task.next_event_seq - 1,
         "last_event_id": str(task.next_event_seq - 1),
         "runs": [
             fields(
                 run,
-                "id generation status reason started_at finished_at trace_id input_tokens output_tokens total_tokens",
+                "id generation status reason started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
             )
             for run in runs
         ],
@@ -279,8 +315,21 @@ async def project_action(
         setattr(run, name, count)
     if isinstance(trace_id, str) and re.fullmatch(r"[a-f0-9]{32}", trace_id):
         run.trace_id = trace_id
-    status = "completed" if success else "failed"
-    error = None if success else public_error_code(payload.get("code") or run.reason)
+    cancelled = run.status == RunStatus.CANCELLED
+    status = "completed" if success else "cancelled" if cancelled else "failed"
+    error = None
+    if not (success or cancelled):
+        code = payload.get("code") or run.reason
+        if run.reason in {TaskReason.LEASE_EXPIRED, TaskReason.WORKER_SHUTDOWN}:
+            code = "worker_unavailable"
+        error = public_error_code(code)
+    stop_reason = (
+        public_stop_reason(payload.get("stop_reason"))
+        if success
+        else run.reason
+        if cancelled
+        else error
+    )
     content = payload.get("content") if success else ""
     result = await db.execute(
         update(Message)
@@ -295,9 +344,7 @@ async def project_action(
             status=status,
             content=content if isinstance(content, str) else "",
             error_code=error,
-            stop_reason=public_stop_reason(payload.get("stop_reason"))
-            if success
-            else error,
+            stop_reason=stop_reason,
             finished_at=run.finished_at,
             updated_at=run.finished_at,
             **usage,

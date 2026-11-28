@@ -57,11 +57,13 @@ class ToolGovernance:
         tool_observer=None,
         mcp_grants=frozenset(),
         model_only=False,
+        model_admission=None,
     ):
         self.controller = controller
         self._tool_observer = tool_observer
         self._mcp_grants = frozenset(mcp_grants)
         self._model_only = model_only
+        self._model_admission = model_admission
         self._mcp_binding = None
         self.mcp_secrets = frozenset()
         self._command_name: Callable[[str], str | None] | None = None
@@ -413,6 +415,15 @@ class ToolGovernance:
         except Exception:  # noqa: BLE001 - Settlement failure must close admission.
             self._budget_failure(BudgetLimitError("execution_failed"))
 
+    async def _invoke_admitted_model(self, invoke):
+        try:
+            await self._model_admission()
+        except Exception:  # noqa: BLE001 - A failed lease check closes native admission.
+            reason = StopReason.WORKER_UNAVAILABLE
+            self.controller.record_stop(reason)
+            raise BudgetExecutionError(reason.value) from None
+        return await invoke()
+
     async def model_attempt(self, provider, kwargs, invoke):
         try:
             self._require_run()
@@ -452,7 +463,12 @@ class ToolGovernance:
         self.controller.progress_fact("budget", self.controller.budget.snapshot())
         response = None
         try:
-            response = await self.controller.resources.execute(invoke)
+            operation = (
+                invoke
+                if self._model_admission is None
+                else lambda: self._invoke_admitted_model(invoke)
+            )
+            response = await self.controller.resources.execute(operation)
             return response
         except BudgetLimitError as error:
             self._budget_failure(error)

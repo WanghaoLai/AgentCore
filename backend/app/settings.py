@@ -3,7 +3,7 @@ import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.harness import HarnessConfig
@@ -38,7 +38,15 @@ class Settings(BaseSettings):
     task_queue_timeout_s: int = Field(default=300, ge=1, le=86400)
     task_run_timeout_s: int = Field(default=180, ge=1, le=3600)
     task_redelivery_s: int = Field(default=30, ge=1, le=600)
+    task_heartbeat_s: float = Field(default=5, ge=0.05, le=60)
+    task_lease_s: float = Field(default=45, ge=0.2, le=300)
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
+
+    @model_validator(mode="after")
+    def validate_task_lease(self):
+        if self.task_lease_s <= 2 * self.task_heartbeat_s:
+            raise ValueError("Task lease must exceed two heartbeat intervals")
+        return self
 
     def signing_key(self) -> str:
         supplied = self.auth_secret.get_secret_value()

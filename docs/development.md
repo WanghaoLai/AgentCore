@@ -93,3 +93,5 @@ Phase 2 的当前根运行、只读知识 MCP 和业务 Skill 按 [阶段验收�
 `./start.sh --with-tasks` 在原有 FastAPI、Vite 之外启动独立 Relay 和 Worker，并为该次 API 启用任务入口。使用已迁移到 `0006_durable_tasks` 的 MySQL 和专用 Redis。启动器使用现有进程组机制，`./stop.sh` 同时停止本次启动的进程。
 
 部署或单独调试时，三类进程可独立运行。使用同一个数据库、队列名和环境配置，Redis 断开时 API 仍能持久提交。任务请求、独立启动方式和故障注入见 [Task 3.3 验收记录](phase3-task3.3.md)。
+
+任务 Worker 默认每 5 秒检查控制意图并续租，租约窗口默认 45 秒。调整参数后，API、Relay 和 Worker 使用同一份配置重新启动。诊断 `needs_review` 时，可从任务详情查看停止意图、最后心跳、当前阶段和 Run 原因。 [Task 3.5 生命周期与验收](phase3-task3.5.md)

@@ -26,11 +26,12 @@ CONNECTION_LIMIT = 300
 
 
 class TaskTextWriter:
-    def __init__(self, sessions, target, worker_id, secrets):
+    def __init__(self, sessions, target, worker_id, secrets, *, ensure_active=None):
         self.sessions = sessions
         self.target = target
         self.worker_id = worker_id
         self.redactor = TextRedactor(secrets)
+        self.ensure_active = ensure_active
         self.buffer = ""
         self.flush_at = None
 
@@ -59,6 +60,8 @@ class TaskTextWriter:
             return
         batch_size = TEXT_EVENT_CHARS * 16
         for start in range(0, len(self.buffer), batch_size):
+            if self.ensure_active is not None:
+                self.ensure_active()
             async with self.sessions.begin() as db:
                 await TaskRepository(db).append_text(
                     self.target,

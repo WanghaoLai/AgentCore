@@ -25,7 +25,8 @@ from app.tasks.dispatch import RUN_JOB, RunMessage, queue_client, stop_event
 from app.tasks.events import TaskTextWriter, runtime_events
 from app.tasks.repository import TaskRepository
 from app.tasks.service import execution_request, project_action
-from app.tasks.state import TaskAction, TaskConflict, TaskReason
+from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
+from app.tasks.supervision import RunSupervisor
 
 logger = logging.getLogger(__name__)
 
@@ -38,13 +39,19 @@ class TaskExecutor:
         self.vault = vault
         self.signing_key = signing_key
         self.worker_id = str(uuid4())
-        self.run_timeout = timedelta(seconds=settings.task_run_timeout_s)
-        self.lease = self.run_timeout + timedelta(
-            seconds=settings.harness.cleanup_timeout_s + 15
+        self.run_timeout = timedelta(
+            seconds=min(
+                settings.task_run_timeout_s, settings.harness.execution_timeout_s
+            )
         )
+        self.lease = timedelta(seconds=settings.task_lease_s)
+        self.quarantined = False
 
     async def execute(self, message: RunMessage):
+        if self.quarantined or getattr(self.runtime, "quarantined", False):
+            return
         target = message.target
+        lease_started = asyncio.get_running_loop().time()
         async with self.sessions.begin() as db:
             run = await TaskRepository(db).claim(
                 target,
@@ -55,51 +62,39 @@ class TaskExecutor:
         if run is None:
             return
 
-        trace_id = None
+        control = RunSupervisor(
+            self.sessions,
+            target,
+            self.worker_id,
+            lease=self.lease,
+            heartbeat=self.settings.task_heartbeat_s,
+            cleanup_timeout=self.settings.harness.cleanup_timeout_s,
+            lease_started=lease_started,
+            run_timeout=(run.run_deadline_at - run.started_at).total_seconds(),
+        )
         try:
-            async with asyncio.timeout(
-                (run.run_deadline_at - run.started_at).total_seconds()
-            ):
-                async with self.sessions() as db:
-                    request = await execution_request(
-                        db,
-                        run,
-                        settings=self.settings,
-                        vault=self.vault,
-                        signing_key=self.signing_key,
-                    )
-                async with self.sessions.begin() as db:
-                    await TaskRepository(db).mark_external_start(
-                        target, worker_id=self.worker_id
-                    )
-                terminal, trace_id = await self._consume(target, request)
-        except TimeoutError:
-            await self._timeout(target)
-            return
+            result = await control.execute(self._execute_owned(run, control))
         except asyncio.CancelledError:
             with anyio.CancelScope(shield=True):
-                await self._settle(
-                    target,
-                    TaskAction.INTERRUPT,
-                    interrupt_reason=TaskReason.WORKER_SHUTDOWN,
-                )
+                await self._finish_stop(control, shutdown=True)
             raise
         except TaskConflict:
-            # A write fence can close while a text batch is pending.
-            await self._timeout(target)
+            await self._finish_stop(control)
             return
         except SQLAlchemyError:
-            # A commit may be uncertain. MySQL can classify the lease.
+            # A commit may be uncertain. The reaper can classify the lease.
             raise
         except Exception:  # noqa: BLE001 - Configuration and SDK errors may contain secrets.
-            terminal = None
+            result = (None, None)
 
+        if result is None:
+            await self._finish_stop(control)
+            return
+        terminal, trace_id = result
         if terminal is not None and terminal.data.get("code") == "cleanup_timeout":
-            await self._settle(
-                target,
-                TaskAction.INTERRUPT,
-                interrupt_reason=TaskReason.CLEANUP_TIMEOUT,
-            )
+            control.cleanup_failed = True
+        if control.cleanup_failed or getattr(self.runtime, "quarantined", False):
+            await self._finish_stop(control)
             return
         action = (
             TaskAction.SUCCEED
@@ -107,18 +102,96 @@ class TaskExecutor:
             else TaskAction.FAIL
         )
         try:
-            await self._settle(target, action, terminal=terminal, trace_id=trace_id)
+            async with self.sessions.begin() as db:
+                await project_action(
+                    db,
+                    target,
+                    action,
+                    worker_id=self.worker_id,
+                    terminal=terminal,
+                    trace_id=trace_id,
+                )
         except TaskConflict:
-            # A terminal frame can arrive after the MySQL execution deadline.
-            await self._timeout(target)
+            # Cancellation or a deadline can win while the SDK is finishing.
+            await self._finish_stop(control)
 
-    async def _consume(self, target, request):
+    async def _execute_owned(self, run, control):
+        control.ensure_active()
+        async with self.sessions() as db:
+            request = await execution_request(
+                db,
+                run,
+                settings=self.settings,
+                vault=self.vault,
+                signing_key=self.signing_key,
+            )
+        control.ensure_active()
+        async with self.sessions.begin() as db:
+            await TaskRepository(db).mark_external_start(
+                control.target, worker_id=self.worker_id
+            )
+        control.ensure_active()
+        return await self._consume(
+            control, replace(request, model_admission=control.admit)
+        )
+
+    async def _finish_stop(self, control, *, shutdown=False):
+        if control.cleanup_failed or getattr(self.runtime, "quarantined", False):
+            self.quarantined = True
+            logger.warning("Task worker quarantined after unconfirmed cleanup")
+        try:
+            async with asyncio.timeout(max(1, self.settings.task_heartbeat_s)):
+                async with self.sessions.begin() as db:
+                    repo = TaskRepository(db)
+                    view = await repo.inspect_owned_run(
+                        control.target, worker_id=self.worker_id
+                    )
+                    stopping = view.status == RunStatus.CANCELLING
+                    if not stopping and view.deadline_elapsed:
+                        await repo.transition(control.target, TaskAction.TIMEOUT)
+                        stopping = True
+                    if self.quarantined:
+                        await project_action(
+                            db,
+                            control.target,
+                            TaskAction.INTERRUPT,
+                            worker_id=self.worker_id,
+                            interrupt_reason=TaskReason.CLEANUP_TIMEOUT,
+                        )
+                    elif stopping:
+                        await project_action(
+                            db,
+                            control.target,
+                            TaskAction.STOPPED,
+                            worker_id=self.worker_id,
+                        )
+                    elif shutdown:
+                        await project_action(
+                            db,
+                            control.target,
+                            TaskAction.INTERRUPT,
+                            worker_id=self.worker_id,
+                            interrupt_reason=TaskReason.WORKER_SHUTDOWN,
+                        )
+        except TaskConflict:
+            # Expired or settled ownership is classified by the winning writer.
+            pass
+        except (SQLAlchemyError, TimeoutError):
+            logger.warning("Task stop could not be committed. Lease scan will recheck.")
+
+    async def _consume(self, control, request):
         secrets = (
             self.runtime.secrets
             | credential_values(dict(os.environ))
             | {resolved_key(request.config)}
         )
-        writer = TaskTextWriter(self.sessions, target, self.worker_id, secrets)
+        writer = TaskTextWriter(
+            self.sessions,
+            control.target,
+            self.worker_id,
+            secrets,
+            ensure_active=control.ensure_active,
+        )
         terminal = trace_id = None
         async with (
             aclosing(self.runtime.stream(request)) as source,
@@ -150,17 +223,6 @@ class TaskExecutor:
                 },
             )
         return terminal or RunEvent.failed(request), trace_id
-
-    async def _settle(self, target, action, **kwargs):
-        async with self.sessions.begin() as db:
-            await project_action(db, target, action, worker_id=self.worker_id, **kwargs)
-
-    async def _timeout(self, target):
-        async with self.sessions.begin() as db:
-            await project_action(db, target, TaskAction.TIMEOUT)
-            await project_action(
-                db, target, TaskAction.STOPPED, worker_id=self.worker_id
-            )
 
 
 async def execute_task(ctx, payload):
