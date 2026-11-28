@@ -1,4 +1,4 @@
-"""Eight business tables. Tenant-scoped foreign keys prevent cross-tenant links."""
+"""Platform identity, configuration and conversation tables."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -18,6 +18,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.mysql import BIGINT, CHAR, DATETIME, DECIMAL, LONGTEXT, VARCHAR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from app.db.task_schema_v1 import (
+    SESSION_MODE_CHECK,
+    SESSION_MODES,
+    SESSION_SCOPE,
+    SESSION_SCOPE_KEY,
+)
 
 OPTIONS = {
     "mysql_engine": "InnoDB",
@@ -231,6 +238,7 @@ class ChatSession(Identity, Timestamps, Base):
     __tablename__ = "sessions"
     __table_args__ = args(
         UniqueConstraint("tenant_id", "id", name="uq_sessions_tenant_id"),
+        UniqueConstraint(*SESSION_SCOPE, name=SESSION_SCOPE_KEY),
         ForeignKeyConstraint(
             ["tenant_id", "user_id"],
             ["memberships.tenant_id", "memberships.user_id"],
@@ -253,6 +261,7 @@ class ChatSession(Identity, Timestamps, Base):
         ),
         Index("ix_sessions_tenant_agent", "tenant_id", "agent_id"),
         CheckConstraint("status IN ('active', 'archived')", name="ck_sessions_status"),
+        CheckConstraint(SESSION_MODES, name=SESSION_MODE_CHECK),
         CheckConstraint("next_message_sequence > 0", name="ck_sessions_next_sequence"),
     )
     tenant_id: Mapped[str] = mapped_column(ID)
@@ -260,6 +269,9 @@ class ChatSession(Identity, Timestamps, Base):
     agent_id: Mapped[str] = mapped_column(ID)
     title: Mapped[str] = mapped_column(String(255), server_default=text("'新会话'"))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
+    execution_mode: Mapped[str] = mapped_column(
+        VARCHAR(16, charset="ascii", collation="ascii_bin"), server_default="chat"
+    )
     starred: Mapped[bool] = mapped_column(Boolean, server_default=text("0"))
     next_message_sequence: Mapped[int] = mapped_column(
         BIGINT(unsigned=True), server_default=text("1")

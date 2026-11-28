@@ -4,6 +4,7 @@ import subprocess
 import sys
 
 import pytest
+from app.db.initial_schema import Base as InitialBase
 from app.db.migrate import (
     ALL_TABLES,
     SQL_PATH,
@@ -13,7 +14,9 @@ from app.db.migrate import (
 )
 from app.db.schema import Agent, Base, ChatSession, Message, ModelConfig
 from app.db.settings import DatabaseSettings
+from app.db.task_schema import metadata as current_metadata
 from pydantic import ValidationError
+from sqlalchemy import CheckConstraint
 from sqlalchemy.dialects import mysql
 from sqlalchemy.schema import CreateTable
 
@@ -29,7 +32,16 @@ def test_business_schema_has_exactly_the_requested_tables():
         "messages",
         "model_configs",
         "model_credentials",
+        "tasks",
+        "task_runs",
+        "task_events",
+        "task_checkpoints",
+        "task_outbox",
+        "tool_executions",
     }
+    assert current_metadata is Base.metadata
+    assert "execution_mode" not in InitialBase.metadata.tables["sessions"].c
+    assert set(InitialBase.metadata.tables) < set(current_metadata.tables)
     assert len(ALL_TABLES) == 9
     assert VERSION == "0001_initial"
     assert len(schema_checksum()) == hashlib.sha256().digest_size * 2
@@ -49,7 +61,25 @@ def test_tenant_scoped_references_are_composite():
     for table in Base.metadata.tables.values():
         assert table.dialect_options["mysql"]["engine"] == "InnoDB"
         assert table.dialect_options["mysql"]["charset"] == "utf8mb4"
-        assert all(key.ondelete == "RESTRICT" for key in table.foreign_key_constraints)
+        assert all(
+            key.ondelete in {None, "RESTRICT"} for key in table.foreign_key_constraints
+        )
+
+
+def test_durable_database_status_values_match_the_state_machine():
+    from app.tasks.state import RunStatus, TaskStatus
+
+    for table_name, constraint_name, statuses in (
+        ("tasks", "ck_tasks_status", TaskStatus),
+        ("task_runs", "ck_task_runs_status", RunStatus),
+    ):
+        check = next(
+            constraint
+            for constraint in current_metadata.tables[table_name].constraints
+            if isinstance(constraint, CheckConstraint)
+            and constraint.name == constraint_name
+        )
+        assert set(str(check.sqltext).split("'")[1::2]) == set(statuses)
 
 
 def test_no_internal_messages_or_plain_model_credentials_in_schema():

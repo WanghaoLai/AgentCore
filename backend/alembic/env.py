@@ -1,8 +1,8 @@
 import asyncio
 
 from alembic import context
+from app.db import task_schema
 from app.db.async_engine import create_engine
-from app.db.schema import Base
 from app.db.settings import DatabaseSettings
 from sqlalchemy import text
 
@@ -12,7 +12,7 @@ config = context.config
 def migrate(connection):
     context.configure(
         connection=connection,
-        target_metadata=Base.metadata,
+        target_metadata=task_schema.metadata,
         compare_type=True,
         include_object=lambda obj, name, type_, reflected, compare_to: (
             name != "schema_migrations"

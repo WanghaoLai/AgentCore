@@ -1,0 +1,359 @@
+"""Transactional task writes. The caller owns the transaction and authorization."""
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.task_schema import Task, TaskEvent, TaskOutbox, TaskRun, ToolExecution
+from app.tasks.state import (
+    RUN_TERMINAL,
+    TASK_TERMINAL,
+    RunStatus,
+    TaskAction,
+    TaskConflict,
+    TaskReason,
+    TaskStatus,
+    Transition,
+    decide_transition,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class TaskSubmission:
+    task_id: str
+    tenant_id: str
+    user_id: str
+    agent_id: str
+    model_config_id: str
+    session_id: str
+    idempotency_key: str = field(repr=False)
+    request_hmac: str = field(repr=False)
+    input_ciphertext: str = field(repr=False)
+    input_key_version: str
+    config_version: int
+    config_ref: str
+    config_digest: str
+    max_runs: int
+    timeout: timedelta
+    queue_timeout: timedelta
+
+
+@dataclass(frozen=True, slots=True)
+class RunTarget:
+    tenant_id: str
+    task_id: str
+    generation: int
+
+
+def _require_positive(*durations: timedelta):
+    if any(duration <= timedelta(0) for duration in durations):
+        raise ValueError("Task time limits must be positive")
+
+
+class TaskRepository:
+    """All existing-task writes acquire the Task row before the Run row."""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    async def _now(self) -> datetime:
+        return (await self.db.execute(select(func.utc_timestamp(6)))).scalar_one()
+
+    async def create(self, submission: TaskSubmission) -> TaskRun:
+        _require_positive(submission.timeout, submission.queue_timeout)
+        if (
+            not re.fullmatch(r"[!-~]{1,128}", submission.idempotency_key)
+            or not re.fullmatch(r"[a-f0-9]{64}", submission.request_hmac)
+            or not re.fullmatch(r"[a-f0-9]{64}", submission.config_digest)
+            or not 1 <= submission.max_runs <= 2**32 - 1
+        ):
+            raise ValueError("Invalid task submission")
+        now = await self._now()
+        task = Task(
+            id=submission.task_id,
+            tenant_id=submission.tenant_id,
+            user_id=submission.user_id,
+            agent_id=submission.agent_id,
+            model_config_id=submission.model_config_id,
+            session_id=submission.session_id,
+            idempotency_key=submission.idempotency_key,
+            request_hmac=submission.request_hmac,
+            input_ciphertext=submission.input_ciphertext,
+            input_key_version=submission.input_key_version,
+            config_version=submission.config_version,
+            config_ref=submission.config_ref,
+            config_digest=submission.config_digest,
+            max_runs=submission.max_runs,
+            status=TaskStatus.QUEUED,
+            current_generation=1,
+            next_event_seq=1,
+            created_at=now,
+            deadline_at=now + submission.timeout,
+        )
+        self.db.add(task)
+        await self.db.flush()
+        return await self._queue(task, now, submission.queue_timeout)
+
+    async def claim(
+        self,
+        target: RunTarget,
+        *,
+        worker_id: str,
+        lease: timedelta,
+        run_timeout: timedelta,
+    ) -> TaskRun | None:
+        _require_positive(lease, run_timeout)
+        if not worker_id:
+            raise ValueError("Worker identity is required")
+        task = await self._lock_task(target)
+        if (
+            task is None
+            or task.current_generation != target.generation
+            or task.status != TaskStatus.QUEUED
+        ):
+            return None
+        run = await self._lock_run(task)
+        now = await self._now()
+        if self._deadline(task, run) <= now:
+            return None
+        decision = decide_transition(
+            TaskStatus(task.status), RunStatus(run.status), TaskAction.CLAIM
+        )
+        run.worker_id = worker_id
+        run.started_at = run.heartbeat_at = now
+        run.lease_expires_at = now + lease
+        run.run_deadline_at = min(task.deadline_at, now + run_timeout)
+        await self._apply(task, run, decision, now)
+        await self._close_outbox(run)
+        return run
+
+    async def transition(
+        self,
+        target: RunTarget,
+        action: TaskAction,
+        *,
+        worker_id: str | None = None,
+        interrupt_reason: TaskReason | None = None,
+    ) -> TaskRun:
+        if action in {TaskAction.CLAIM, TaskAction.RETRY}:
+            raise ValueError("Use claim or retry_before_external")
+        task, run = await self._lock_current(target)
+        now = await self._now()
+        decision = decide_transition(
+            TaskStatus(task.status),
+            RunStatus(run.status),
+            action,
+            stop_intent=TaskReason(task.stop_intent) if task.stop_intent else None,
+            interrupt_reason=interrupt_reason,
+        )
+        if action == TaskAction.TIMEOUT and self._deadline(task, run) > now:
+            raise TaskConflict("Execution deadline has not elapsed")
+        if action == TaskAction.CANCEL and self._deadline(task, run) <= now:
+            raise TaskConflict("Execution deadline has elapsed")
+        if action in {
+            TaskAction.SUCCEED,
+            TaskAction.FAIL,
+            TaskAction.REVIEW_FAILURE,
+            TaskAction.STOPPED,
+        }:
+            self._require_owner(run, worker_id, now)
+            if action != TaskAction.STOPPED and self._deadline(task, run) <= now:
+                raise TaskConflict("Execution deadline has elapsed")
+            if await self._has_tool_execution(run, unresolved_only=True):
+                raise TaskConflict("Tool outcome needs review")
+        if action == TaskAction.INTERRUPT:
+            if interrupt_reason == TaskReason.LEASE_EXPIRED:
+                if run.lease_expires_at > now:
+                    raise TaskConflict("Execution lease is still active")
+            else:
+                self._require_owner(run, worker_id, now)
+        was_queued = run.status == RunStatus.QUEUED
+        await self._apply(task, run, decision, now)
+        if was_queued:
+            await self._close_outbox(run)
+        return run
+
+    async def mark_external_start(self, target: RunTarget, *, worker_id: str) -> None:
+        """Commit this boundary before starting external work."""
+        task, run = await self._lock_current(target)
+        now = await self._now()
+        self._require_owner(run, worker_id, now)
+        if task.status != TaskStatus.RUNNING or self._deadline(task, run) <= now:
+            raise TaskConflict("External work may no longer start")
+        run.external_start_possible = True
+        await self.db.flush()
+
+    async def retry_before_external(
+        self, target: RunTarget, *, queue_timeout: timedelta
+    ) -> TaskRun:
+        """Create one successor for the target Run when no external work could start."""
+        _require_positive(queue_timeout)
+        task = await self._lock_task(target)
+        if task is None:
+            raise TaskConflict("Task is unavailable")
+        if task.current_generation > target.generation:
+            successor = await self.db.scalar(
+                select(TaskRun)
+                .where(
+                    TaskRun.tenant_id == task.tenant_id,
+                    TaskRun.task_id == task.id,
+                    TaskRun.generation == target.generation + 1,
+                    TaskRun.retry_of_run_id.is_not(None),
+                )
+                .with_for_update()
+            )
+            if successor is not None:
+                return successor
+        if task.current_generation != target.generation:
+            raise TaskConflict("Task generation has changed")
+        run = await self._lock_run(task)
+        decision = decide_transition(
+            TaskStatus(task.status),
+            RunStatus(run.status),
+            TaskAction.RETRY,
+            stop_intent=TaskReason(task.stop_intent) if task.stop_intent else None,
+        )
+        now = await self._now()
+        if (
+            task.current_generation >= task.max_runs
+            or task.deadline_at <= now
+            or run.external_start_possible
+            or await self._has_tool_execution(run)
+        ):
+            raise TaskConflict("Safe retry is unavailable")
+        task.current_generation += 1
+        task.status = decision.task
+        task.reason = None
+        return await self._queue(
+            task, now, queue_timeout, previous=run, event=decision.event
+        )
+
+    async def _lock_task(self, target):
+        return await self.db.scalar(
+            select(Task)
+            .where(Task.tenant_id == target.tenant_id, Task.id == target.task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+    async def _lock_run(self, task):
+        result = await self.db.execute(
+            select(TaskRun)
+            .where(
+                TaskRun.tenant_id == task.tenant_id,
+                TaskRun.task_id == task.id,
+                TaskRun.generation == task.current_generation,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        return result.scalar_one()
+
+    async def _lock_current(self, target):
+        task = await self._lock_task(target)
+        if task is None or task.current_generation != target.generation:
+            raise TaskConflict("Task generation is unavailable")
+        return task, await self._lock_run(task)
+
+    @staticmethod
+    def _deadline(task, run):
+        return min(task.deadline_at, run.run_deadline_at or run.queue_deadline_at)
+
+    @staticmethod
+    def _require_owner(run, worker_id, now):
+        if (
+            not worker_id
+            or run.worker_id != worker_id
+            or run.lease_expires_at is None
+            or run.lease_expires_at <= now
+        ):
+            raise TaskConflict("Worker does not hold the current execution lease")
+
+    async def _has_tool_execution(self, run, *, unresolved_only=False):
+        query = select(ToolExecution.id).where(
+            ToolExecution.tenant_id == run.tenant_id, ToolExecution.run_id == run.id
+        )
+        if unresolved_only:
+            query = query.where(ToolExecution.state.in_(("started", "unknown")))
+        return (await self.db.scalar(query.limit(1).with_for_update())) is not None
+
+    async def _queue(
+        self, task, now, timeout, *, previous=None, event="task.submitted"
+    ):
+        run = TaskRun(
+            id=str(uuid4()),
+            tenant_id=task.tenant_id,
+            task_id=task.id,
+            generation=task.current_generation,
+            retry_of_run_id=previous.id if previous is not None else None,
+            status=RunStatus.QUEUED,
+            queue_deadline_at=min(task.deadline_at, now + timeout),
+            created_at=now,
+        )
+        self.db.add(run)
+        await self.db.flush()
+        self.db.add(
+            TaskOutbox(
+                id=str(uuid4()),
+                tenant_id=task.tenant_id,
+                task_id=task.id,
+                run_id=run.id,
+                generation=run.generation,
+                status="pending",
+                available_at=now,
+                created_at=now,
+            )
+        )
+        self._record_event(task, run, event, now)
+        await self.db.flush()
+        return run
+
+    async def _apply(self, task, run, decision: Transition, now):
+        task.status = decision.task
+        task.stop_intent = decision.stop_intent
+        if run.status not in RUN_TERMINAL:
+            task.reason = decision.reason
+            run.status = decision.run
+            run.reason = decision.reason
+            if decision.run in RUN_TERMINAL:
+                run.finished_at = now
+                run.lease_expires_at = None
+        if decision.task in TASK_TERMINAL:
+            task.finished_at = now
+        self._record_event(task, run, decision.event, now)
+        await self.db.flush()
+
+    def _record_event(self, task, run, event, now):
+        self.db.add(
+            TaskEvent(
+                tenant_id=task.tenant_id,
+                task_id=task.id,
+                run_id=run.id,
+                generation=run.generation,
+                seq=task.next_event_seq,
+                event_type=event,
+                schema_version=1,
+                created_at=now,
+                payload={
+                    "task_status": task.status,
+                    "run_status": run.status,
+                    "reason": task.reason,
+                },
+            )
+        )
+        task.next_event_seq += 1
+
+    async def _close_outbox(self, run):
+        await self.db.execute(
+            update(TaskOutbox)
+            .where(
+                TaskOutbox.tenant_id == run.tenant_id,
+                TaskOutbox.task_id == run.task_id,
+                TaskOutbox.generation == run.generation,
+            )
+            .values(status="closed", claim_token=None, claim_expires_at=None)
+        )

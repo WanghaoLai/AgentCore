@@ -1213,22 +1213,22 @@ def test_harness_stop_codes_persist_sync_and_stream_with_partial_content(
             before = connection.execute(
                 text("SELECT error_code, COUNT(*) FROM messages GROUP BY error_code")
             ).all()
-            # Verify the 0004 data guard directly at the current head. A
+            # Verify both historical guards directly at the current head. A
             # multi-revision downgrade can commit an earlier MySQL DDL step.
             from alembic.migration import MigrationContext
             from alembic.operations import Operations
             from alembic.script import ScriptDirectory
 
-            migration = ScriptDirectory.from_config(config).get_revision(
-                "0004_harness_stop_reasons"
-            )
-            with (
-                Operations.context(MigrationContext.configure(connection)),
-                pytest.raises(RuntimeError, match="Harness stop records"),
+            scripts = ScriptDirectory.from_config(config)
+            for revision, message in (
+                ("0004_harness_stop_reasons", "Harness stop records"),
+                ("0005_loop_stop_reason", "Loop stop records"),
             ):
-                migration.module.downgrade()
-            with pytest.raises(RuntimeError, match="Loop stop records"):
-                command.downgrade(config, "0004_harness_stop_reasons")
+                with (
+                    Operations.context(MigrationContext.configure(connection)),
+                    pytest.raises(RuntimeError, match=message),
+                ):
+                    scripts.get_revision(revision).module.downgrade()
             assert (
                 connection.scalar(text("SELECT version_num FROM alembic_version"))
                 == SCHEMA_REVISION

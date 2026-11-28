@@ -1,6 +1,6 @@
 # MySQL 数据库设计
 
-当前版本要求 `0005_loop_stop_reason`：0003 支持个人 API Key、加密存储和模型发现；0004/0005 扩展预算及循环停止的安全错误码。模型字段和权限以 [模型配置文档](model-configuration.md) 为准，Phase 2 实际迁移及启动验收见 [收敛记录](phase2-convergence.md)。
+当前版本要求 `0006_durable_tasks`。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
 
 
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
@@ -15,11 +15,11 @@ PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini current
 PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini check
 ```
 
-0001_initial 严格核对旧结构及 checksum 后接入已有库，也支持初始化空库。0002_frontend_fields 增加前端展示字段，0003_model_credentials 增加个人凭据及归属，0004_harness_stop_reasons 和 0005_loop_stop_reason 仅扩展消息错误码 CHECK。保留 `schema_migrations` 作旧基线记录，新版本由 `alembic_version` 管理，因此当前共有 9 张业务表、2 张版本相关技术表。
+`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。当前共有 15 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
 
-升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原；备份不得提交 Git。启动严格检查最新版本，HARNESS=false 也须先迁移。MySQL 多个 DDL 步骤不能整体回滚；存在新增停止原因记录时，0004/0005 会拒绝破坏性降级，不自动擦除历史。
+升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原。备份不得提交 Git。启用数据库后，应用启动要求迁移到当前版本。0004/0005 发现对应停止记录时拒绝降级，0006 发现 durable 会话或任务记录时拒绝删除新增结构。
 
-冻结的 `app/db/initial_schema.py`、旧 SQL 与 `app/db/migrate.py` 只描述初始版本；升级后不再用旧 `--verify` 验证新结构。后续变更新增 Alembic revision。迁移使用命名锁串行执行；MySQL DDL 隐式提交，失败后须检查现场，不能假定事务已回滚所有 DDL。
+冻结的 `app/db/initial_schema.py`、旧 SQL 与 `app/db/migrate.py` 只描述初始版本。升级后运行 `alembic check` 核对当前 ORM。迁移由命名锁串行执行。MySQL DDL 会隐式提交。0006 能续接已创建的表并补齐索引。发现现有列名、约束归属或索引定义与迁移不符时，应检查现场再继续。 [MySQL DDL 隐式提交](https://dev.mysql.com/doc/refman/8.0/en/implicit-commit.html)
 
 ## 表与关系
 
@@ -34,6 +34,12 @@ erDiagram
     memberships ||--o{ sessions : owns
     agents ||--o{ sessions : serves
     sessions ||--o{ messages : contains
+    sessions ||--o| tasks : owns
+    tasks ||--|{ task_runs : attempts
+    task_runs ||--o{ task_events : emits
+    task_events ||--o{ task_checkpoints : anchors
+    task_runs ||--|| task_outbox : dispatches
+    task_runs ||--o{ tool_executions : records
 ```
 
 | 表 | 主要字段与用途 |
@@ -44,8 +50,14 @@ erDiagram
 | memberships | tenant_id/user_id 联合主键、role_code、status；用户与空间的角色关系 |
 | model_configs | name、provider、model、base_url、credential_ref、temperature、top_p、max_tokens、is_enabled；只存凭据引用 |
 | agents | name、description、category、icon、runtime、model_config_id、system_prompt、is_enabled |
-| sessions | user_id、tenant_id、agent_id、title、status、starred、next_message_sequence、last_message_at |
+| sessions | user_id、tenant_id、agent_id、title、status、execution_mode、starred、next_message_sequence、last_message_at |
 | messages | session_id、tenant_id、run_id、sequence、role、content、status、token 统计、error_code、finished_at |
+| tasks | 请求归属、加密输入、配置引用、状态、总截止、当前代次与事件游标 |
+| task_runs | 单次执行代次、前序 Run、领取归属、租约、截止与结束原因 |
+| task_events | 每 Task 单调序号、所属 Run、类型、版本与公开状态数据 |
+| task_checkpoints | 关联同一 Run 的已持久化事件、配置摘要与可选私有制品引用 |
+| task_outbox | 每代一条，保存投递序号、投递状态与 Relay 领取字段 |
+| tool_executions | 单次调用凭据、效果状态、可选下游操作键及操作认领引用 |
 
 实体 ID 使用 UUID CHAR(36)/ascii_bin；角色以 code 为主键。业务表使用 InnoDB、utf8mb4_unicode_ci、DATETIME(6)，时间解释为 UTC。MySQL 未提供 INSERT RETURNING，异步 ORM 在 awaited flush 中主动读取服务器默认字段，避免序列化时隐式 IO。
 
