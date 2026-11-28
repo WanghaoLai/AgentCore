@@ -161,6 +161,34 @@ test("reports an expired cursor without advancing or retrying it", async () => {
   assert.equal(calls, 1);
 });
 
+test("delivers tool execution receipts without stopping at an unknown outcome", async () => {
+  const tool = {
+    execution_id: runId,
+    capability_id: "knowledge:source:search",
+  };
+  const states = [];
+  let requests = 0;
+  const result = await streamTaskEvents({
+    taskId,
+    fetchImpl: async (_url, { headers }) => {
+      if (requests++ === 0) {
+        return bytewise(
+          frame(1, "tool.execution_started", { ...tool, state: "started" }) +
+            frame(2, "tool.execution_unknown", { ...tool, state: "unknown" }),
+        );
+      }
+      assert.equal(headers["Last-Event-ID"], "2");
+      return bytewise(
+        frame(3, "task.needs_review", { task_status: "needs_review" }) +
+          frame(4, "task.review_closed", { task_status: "failed" }),
+      );
+    },
+    onEvent: ({ data }) => states.push(data.state ?? data.task_status),
+  });
+  assert.deepEqual(states, ["started", "unknown", "needs_review", "failed"]);
+  assert.equal(result.lastEventId, "4");
+});
+
 for (const text of [
   frame(2),
   frame(1, "text.delta", { delta: "x" }, { task_id: sessionId }),

@@ -30,7 +30,7 @@ Task 2.8 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L35) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
 | A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L43) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；此基础配置不继承全局 MCP，build_bot 仅装配所选快照。 |
 | A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L96) | `build_bot` | 显式 Provider/受管 Registry 装配；Task 2.8 为选中能力传入原生 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L285) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L290) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
 | A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L173) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L27) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L78) | `EventStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
@@ -44,7 +44,7 @@ Task 2.8 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A16 | [backend/app/harness/budget.py](../backend/app/harness/budget.py#L30) | `BudgetLedger` | Task 2.5：根共享预留和幂等结算。 |
 | A17 | [backend/app/harness/resources.py](../backend/app/harness/resources.py#L30) | `RunResources` | Task 2.5：等待期限与资源所有权。 |
 | A18 | [backend/app/harness/loops.py](../backend/app/harness/loops.py#L137) | `LoopDetector` | Task 2.6：scope 证据、分级控制及有界私密指纹。 |
-| A19 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L170) | `ToolGovernance.loop_context` | Task 2.6：固定策略经原生 context provider 投递，动态告警走 ToolResult。 |
+| A19 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L174) | `ToolGovernance.loop_context` | Task 2.6：固定策略经原生 context provider 投递，动态告警走 ToolResult。 |
 | N01 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L145) | `Nanobot.run` | 公开 hooks/attributes；capture 后调用 process_direct。 |
 | N02 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L206) | `Nanobot.run_streamed` | 创建流式后台 Task 与 RunStream。 |
 | N03 | [references/nanobot/nanobot/nanobot.py](../references/nanobot/nanobot/nanobot.py#L91) | `Nanobot.from_config` | 原生完整装配含 MCPProvider，与平台 build_bot 不同。 |

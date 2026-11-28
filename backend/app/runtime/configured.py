@@ -102,6 +102,7 @@ def build_bot(
     resource_stack=None,
     governance=None,
     mcp_snapshot=None,
+    pinned_catalogs=None,
 ):
     from nanobot import Nanobot
     from nanobot.agent.hooks import create_file_edit_activity_hook
@@ -118,7 +119,11 @@ def build_bot(
     )
     mcp_secrets = frozenset()
     if mcp_snapshot is not None and mcp_snapshot.servers:
-        servers, mcp_secrets = mcp_snapshot.native_configs()
+        servers, mcp_secrets = (
+            mcp_snapshot.native_configs()
+            if pinned_catalogs is None
+            else mcp_snapshot.native_configs(pinned_catalogs=pinned_catalogs)
+        )
         settings.tools.mcp_servers = servers
     provider = make_provider(settings)
     owner = provider
@@ -313,17 +318,28 @@ class ConfiguredNanobotRuntime:
                                 document,
                                 controller.context.policy.disabled_skills,
                             )
+                        elif run.task_knowledge is not None:
+                            mcp_snapshot = run.task_knowledge.snapshot
                         governance = ToolGovernance(
                             controller,
                             tool_observer=_tool_observer(trace, controller),
                             mcp_grants=mcp_snapshot.grants
                             if mcp_snapshot
                             else frozenset(),
-                            model_only=run.task_id is not None,
+                            durable=run.task_id is not None,
                             model_admission=run.model_admission,
+                            durable_capabilities=run.task_knowledge.capabilities
+                            if run.task_knowledge is not None
+                            else None,
+                            tool_execution=run.tool_execution,
                         )
                     location = runtime_location(self.data_dir, run)
                     workspace, path = location.workspace, location.source
+                    pinned_catalogs = (
+                        run.task_knowledge.materialize(path.parent)
+                        if run.task_knowledge is not None
+                        else None
+                    )
                     (workspace / "SOUL.md").write_text(
                         config.system_prompt, encoding="utf-8"
                     )
@@ -340,6 +356,11 @@ class ConfiguredNanobotRuntime:
                             **(
                                 {"mcp_snapshot": mcp_snapshot}
                                 if mcp_snapshot and mcp_snapshot.servers
+                                else {}
+                            ),
+                            **(
+                                {"pinned_catalogs": pinned_catalogs}
+                                if pinned_catalogs
                                 else {}
                             ),
                         )

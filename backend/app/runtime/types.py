@@ -1,10 +1,13 @@
 # 定义 AgentCore 自己的运行时输入及输出
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from app.tasks.knowledge import TaskKnowledge
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,12 @@ class RunRequest:
         default=None, repr=False, compare=False
     )
     native_turn_persisted: Callable[[], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
+    task_knowledge: "TaskKnowledge | None" = field(
+        default=None, repr=False, compare=False
+    )
+    tool_execution: Callable[..., Awaitable[object]] | None = field(
         default=None, repr=False, compare=False
     )
 

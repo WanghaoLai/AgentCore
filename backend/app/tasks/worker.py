@@ -27,6 +27,7 @@ from app.tasks.repository import TaskRepository
 from app.tasks.service import TaskInputUnavailable, execution_request, project_action
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
 from app.tasks.supervision import RunSupervisor
+from app.tasks.tool_executions import ToolLedger
 
 logger = logging.getLogger(__name__)
 
@@ -159,6 +160,13 @@ class TaskExecutor:
                 request,
                 model_admission=control.admit,
                 native_turn_persisted=native_turn_persisted,
+                tool_execution=ToolLedger(
+                    self.sessions,
+                    control.target,
+                    self.worker_id,
+                    self.signing_key,
+                    control.ensure_active,
+                ).execute,
             ),
         )
 

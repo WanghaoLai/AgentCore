@@ -17,6 +17,7 @@ from app.db.task_schema import (
     TaskRun,
     ToolExecution,
 )
+from app.runtime.types import RunRequest
 from app.tasks.state import (
     RUN_TERMINAL,
     TASK_TERMINAL,
@@ -25,6 +26,7 @@ from app.tasks.state import (
     TaskConflict,
     TaskReason,
     TaskStatus,
+    ToolOutcomeUnresolved,
     Transition,
     decide_transition,
 )
@@ -157,7 +159,7 @@ class TaskRepository:
         interrupt_reason: TaskReason | None = None,
     ) -> TaskRun:
         if action in {TaskAction.CLAIM, TaskAction.RETRY}:
-            raise ValueError("Use claim or retry_before_external")
+            raise ValueError("Use claim or retry")
         task, run = await self._lock_current(target)
         now = await self._now()
         if action == TaskAction.CANCEL and self._deadline(task, run) <= now:
@@ -181,13 +183,27 @@ class TaskRepository:
             if action != TaskAction.STOPPED and self._deadline(task, run) <= now:
                 raise TaskConflict("Execution deadline has elapsed")
             if await self._has_tool_execution(run, unresolved_only=True):
-                raise TaskConflict("Tool outcome needs review")
+                raise ToolOutcomeUnresolved("Tool outcome needs review")
         if action == TaskAction.INTERRUPT:
             if interrupt_reason == TaskReason.LEASE_EXPIRED:
                 if run.lease_expires_at > now:
                     raise TaskConflict("Execution lease is still active")
             else:
                 self._require_owner(run, worker_id, now)
+            started = await self.db.scalars(
+                select(ToolExecution)
+                .where(
+                    ToolExecution.tenant_id == run.tenant_id,
+                    ToolExecution.run_id == run.id,
+                    ToolExecution.state == "started",
+                )
+                .order_by(ToolExecution.id)
+                .with_for_update()
+            )
+            for execution in started:
+                execution.state = "unknown"
+                execution.finished_at = now
+                await self.record_tool_boundary(task, run, execution, now)
         was_queued = run.status == RunStatus.QUEUED
         await self._apply(task, run, decision, now)
         if was_queued:
@@ -235,9 +251,25 @@ class TaskRepository:
         )
 
     async def check_external_admission(self, target: RunTarget, *, worker_id: str):
-        _, run, _ = await self._external_run(target, worker_id)
+        task, run, now = await self._external_run(target, worker_id)
         if not run.external_start_possible:
             raise TaskConflict("External work has not been admitted")
+        return task, run, now
+
+    async def record_tool_boundary(self, task, run, execution, now):
+        event = f"tool.execution_{execution.state}"
+        self._record_event(
+            task,
+            run,
+            event,
+            now,
+            {
+                "execution_id": execution.id,
+                "capability_id": execution.capability_id,
+                "state": execution.state,
+            },
+        )
+        await self._checkpoint(task, run, "tool_boundary", event, now)
 
     async def record_native_turn(self, target: RunTarget, *, worker_id: str):
         task, run, now = await self._external_run(target, worker_id)
@@ -281,14 +313,15 @@ class TaskRepository:
             )
         await self.db.flush()
 
-    async def retry_before_external(
+    async def retry(
         self,
         target: RunTarget,
         *,
         queue_timeout: timedelta,
-        validate_input: Callable[[AsyncSession, TaskRun], Awaitable[object]],
+        validate_input: Callable[[AsyncSession, TaskRun], Awaitable[RunRequest | None]],
+        allow_read_only: bool = False,
     ) -> TaskRun:
-        """Create one successor for the target Run when no external work could start."""
+        """Create one successor for the target Run after checking replay evidence."""
         _require_positive(queue_timeout)
         task = await self._lock_task(target)
         if task is None:
@@ -316,15 +349,34 @@ class TaskRepository:
             stop_intent=TaskReason(task.stop_intent) if task.stop_intent else None,
         )
         now = await self._now()
-        if (
-            task.current_generation >= task.max_runs
-            or self._deadline(task, run) <= now
-            or run.external_start_possible
-            or await self._has_tool_execution(run)
-            or not await self._trusted_input_boundary(task, run)
-        ):
+        if task.current_generation >= task.max_runs or self._deadline(task, run) <= now:
             raise TaskConflict("Safe retry is unavailable")
-        await validate_input(self.db, run)
+        if run.external_start_possible:
+            if (
+                not allow_read_only
+                or task.config_version != 2
+                or run.reason
+                not in {
+                    TaskReason.LEASE_EXPIRED,
+                    TaskReason.WORKER_SHUTDOWN,
+                }
+            ):
+                raise TaskConflict("Safe retry is unavailable")
+            request = await validate_input(self.db, run)
+            if (
+                request is None
+                or request.task_knowledge is None
+                or not await self._trusted_read_only_boundary(
+                    task, run, request.task_knowledge.capabilities.values()
+                )
+            ):
+                raise TaskConflict("Safe retry is unavailable")
+        else:
+            if await self._has_tool_execution(
+                run
+            ) or not await self._trusted_input_boundary(task, run):
+                raise TaskConflict("Safe retry is unavailable")
+            await validate_input(self.db, run)
         now = await self._now()
         if self._deadline(task, run) <= now:
             raise TaskConflict("Safe retry is unavailable")
@@ -335,9 +387,8 @@ class TaskRepository:
             task, now, queue_timeout, previous=run, event=decision.event
         )
 
-    async def _trusted_input_boundary(self, task, run):
-        input_event = "task.submitted" if run.generation == 1 else "task.retry_queued"
-        checkpoints = (
+    async def _checkpoints(self, run):
+        return (
             await self.db.scalars(
                 select(TaskCheckpoint)
                 .where(
@@ -347,16 +398,28 @@ class TaskRepository:
                 .with_for_update()
             )
         ).all()
+
+    @staticmethod
+    def _valid_checkpoint(task, checkpoint):
+        return (
+            checkpoint.schema_version == CHECKPOINT_VERSION
+            and checkpoint.config_digest == task.config_digest
+            and checkpoint.artifact_ref is None
+            and checkpoint.artifact_digest is None
+            and checkpoint.ordinal == checkpoint.event_seq
+        )
+
+    @staticmethod
+    def _input_event(run):
+        return "task.submitted" if run.generation == 1 else "task.retry_queued"
+
+    async def _trusted_input_boundary(self, task, run):
+        checkpoints = await self._checkpoints(run)
         if len(checkpoints) != 1:
             return False
         checkpoint = checkpoints[0]
-        if (
-            checkpoint.kind != "input_ready"
-            or checkpoint.schema_version != CHECKPOINT_VERSION
-            or checkpoint.config_digest != task.config_digest
-            or checkpoint.artifact_ref is not None
-            or checkpoint.artifact_digest is not None
-            or checkpoint.ordinal != checkpoint.event_seq
+        if checkpoint.kind != "input_ready" or not self._valid_checkpoint(
+            task, checkpoint
         ):
             return False
         events = (
@@ -373,10 +436,83 @@ class TaskRepository:
             )
         ).all()
         return [event.event_type for event in events] == [
-            input_event,
+            self._input_event(run),
             "task.claimed",
             "task.needs_review",
         ] and events[0].seq == checkpoint.event_seq
+
+    async def _trusted_read_only_boundary(self, task, run, capabilities):
+        approved = set(capabilities)
+        executions = (
+            await self.db.scalars(
+                select(ToolExecution)
+                .where(
+                    ToolExecution.tenant_id == run.tenant_id,
+                    ToolExecution.run_id == run.id,
+                )
+                .with_for_update()
+            )
+        ).all()
+        if any(
+            execution.state not in {"succeeded", "failed_known_no_effect"}
+            or execution.operation_key is not None
+            or (execution.capability_id, execution.capability_revision) not in approved
+            for execution in executions
+        ):
+            return False
+
+        checkpoints = await self._checkpoints(run)
+        if len(checkpoints) != 2 + 2 * len(executions) or not all(
+            self._valid_checkpoint(task, checkpoint) for checkpoint in checkpoints
+        ):
+            return False
+        anchors = {checkpoint.event_seq: checkpoint.kind for checkpoint in checkpoints}
+        # Select only boundary and state events; text can have many pages.
+        events = (
+            await self.db.scalars(
+                select(TaskEvent)
+                .where(
+                    TaskEvent.tenant_id == task.tenant_id,
+                    TaskEvent.task_id == task.id,
+                    TaskEvent.run_id == run.id,
+                    TaskEvent.event_type.not_in(
+                        ("text.delta", "task.native_turn_persisted")
+                    ),
+                )
+                .order_by(TaskEvent.seq)
+                .with_for_update()
+            )
+        ).all()
+        if len(events) != len(checkpoints) + 1 or (
+            [event.event_type for event in events[:2]]
+            != [self._input_event(run), "task.claimed"]
+            or events[-1].event_type != "task.needs_review"
+            or anchors.get(events[0].seq) != "input_ready"
+            or anchors.get(events[1].seq) != "external_start_possible"
+        ):
+            return False
+        expected = {
+            (execution.id, execution.capability_id, state)
+            for execution in executions
+            for state in ("started", execution.state)
+        }
+        for event in events[2:-1]:
+            if not isinstance(event.payload, dict):
+                return False
+            fact = (
+                event.payload.get("execution_id"),
+                event.payload.get("capability_id"),
+                event.payload.get("state"),
+            )
+            if (
+                not all(isinstance(value, str) for value in fact)
+                or anchors.get(event.seq) != "tool_boundary"
+                or event.event_type != f"tool.execution_{fact[2]}"
+                or fact not in expected
+            ):
+                return False
+            expected.remove(fact)
+        return not expected
 
     async def _lock_task(self, target):
         return await self.db.scalar(

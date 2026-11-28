@@ -97,3 +97,5 @@ Phase 2 的当前根运行、只读知识 MCP 和业务 Skill 按 [阶段验收�
 任务 Worker 默认每 5 秒检查控制意图并续租，租约窗口默认 45 秒。调整参数后，API、Relay 和 Worker 使用同一份配置重新启动。诊断 `needs_review` 时，可从任务详情查看停止意图、最后心跳、当前阶段和 Run 原因。 [Task 3.5 生命周期与验收](phase3-task3.5.md)
 
 Relay 使用与 API、Worker 一致的 `AUTH_SECRET`、`CREDENTIAL_ENCRYPTION_KEY` 和 Harness 配置来验证恢复输入。单机开发可共用数据目录中的密钥文件。新任务的 `TASK_MAX_RUNS` 默认是 2，设为 1 可关闭自动创建后继 Run。租约过期且证据证明外部调用尚未准入时，Relay 可在新代次重新排队。任务详情会列出各 Run 的 Checkpoint。 [Task 3.6 Checkpoint 与恢复](phase3-task3.6.md)
+
+新版任务可使用 Agent 已选中的内置知识库 `search`、`get_document`，API、Relay 和 Worker 需读取同一租户 MCP 配置及目录内容。中断后的凭据可从任务详情和 SSE 查询，满足只读重试约束时可调用 `POST /api/v1/tasks/{task_id}/retry`。 [Task 3.7 工具凭据与验收](phase3-task3.7.md)

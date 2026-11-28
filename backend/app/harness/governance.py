@@ -56,14 +56,18 @@ class ToolGovernance:
         *,
         tool_observer=None,
         mcp_grants=frozenset(),
-        model_only=False,
+        durable=False,
         model_admission=None,
+        durable_capabilities=None,
+        tool_execution=None,
     ):
         self.controller = controller
         self._tool_observer = tool_observer
         self._mcp_grants = frozenset(mcp_grants)
-        self._model_only = model_only
+        self._durable = durable
         self._model_admission = model_admission
+        self._durable_capabilities = durable_capabilities or {}
+        self._tool_execution = tool_execution
         self._mcp_binding = None
         self.mcp_secrets = frozenset()
         self._command_name: Callable[[str], str | None] | None = None
@@ -104,9 +108,9 @@ class ToolGovernance:
 
     def _registration(self, registry, tool):
         context = self._require_run()
-        if self._model_only:
-            return False
         identity = self._mcp_identity(tool)
+        if self._durable and not self._allows_durable(identity):
+            return False
         previous = self._mcp_identity(registry.get(tool.name))
         if identity is not None:
             if (
@@ -196,9 +200,11 @@ class ToolGovernance:
 
     def _allowed(self, tool, params) -> bool:
         context = self._require_run()
-        if self._model_only or tool.name in context.policy.denied_tools:
-            return False
         identity = self._mcp_identity(tool)
+        if tool.name in context.policy.denied_tools or (
+            self._durable and not self._allows_durable(identity)
+        ):
+            return False
         if identity is not None:
             native = current_request_context()
             return bool(
@@ -221,6 +227,13 @@ class ToolGovernance:
             or (params.get("channel") or native.channel) != native.channel
             or (params.get("chat_id") or native.chat_id) != native.chat_id
             or bool(params.get("media"))
+        )
+
+    def _allows_durable(self, identity):
+        return (
+            self._tool_execution is not None
+            and identity is not None
+            and identity[:3] in self._durable_capabilities
         )
 
     async def execute(self, tool, params, call_id):
@@ -334,15 +347,27 @@ class ToolGovernance:
                 self.controller.progress_fact(
                     "budget", self.controller.budget.snapshot()
                 )
-                operation = lambda: tool.execute(**params)
-                if self._tool_observer is not None:
-                    return await self._tool_observer.execute(
-                        operation,
-                        public_call_id=progress_ticket.public_id
-                        if progress_ticket
-                        else None,
+
+                async def perform(_operation_key=None):
+                    operation = lambda: tool.execute(**params)
+                    if self._tool_observer is not None:
+                        return await self._tool_observer.execute(
+                            operation,
+                            public_call_id=progress_ticket.public_id
+                            if progress_ticket
+                            else None,
+                        )
+                    return await operation()
+
+                if self._durable:
+                    return await self._tool_execution(
+                        self._durable_capabilities[identity[:3]],
+                        params,
+                        call_id,
+                        perform,
+                        read_only=True,
                     )
-                return await operation()
+                return await perform()
 
             try:
                 try:

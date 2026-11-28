@@ -1,14 +1,16 @@
-"""Recovery for expired leases with proof that execution never crossed admission."""
+"""Recover expired leases and handle explicitly authorized read-only retries."""
 
 from datetime import timedelta
 from functools import partial
 
+from fastapi import HTTPException
 from sqlalchemy import func, select, update
 
+from app.auth import require_write
 from app.db.schema import Message
 from app.db.task_schema import Task, TaskRun
-from app.tasks.repository import TaskRepository
-from app.tasks.service import execution_request, project_action
+from app.tasks.repository import RunTarget, TaskRepository
+from app.tasks.service import execution_request, owned_task, project_action
 from app.tasks.state import TaskAction, TaskConflict, TaskReason
 
 
@@ -25,7 +27,7 @@ class TaskRecovery:
         )
         try:
             async with db.begin_nested():
-                successor = await TaskRepository(db).retry_before_external(
+                successor = await TaskRepository(db).retry(
                     target,
                     queue_timeout=self.queue_timeout,
                     validate_input=self.execution_request,
@@ -34,6 +36,41 @@ class TaskRecovery:
         except TaskConflict:
             # Preserve the interruption and failed projection for manual review.
             return
+
+    async def request_retry(self, db, identity, task_id, *, generation, run_id):
+        require_write(identity)
+        task = await owned_task(db, identity, task_id, lock=True)
+        previous_id = await db.scalar(
+            select(TaskRun.id)
+            .where(
+                TaskRun.tenant_id == task.tenant_id,
+                TaskRun.task_id == task.id,
+                TaskRun.generation == generation,
+            )
+            .with_for_update()
+        )
+        if previous_id != run_id:
+            raise HTTPException(409, "Task execution has changed")
+        already_retried = generation < task.current_generation
+        try:
+            successor = await TaskRepository(db).retry(
+                RunTarget(task.tenant_id, task.id, generation),
+                queue_timeout=self.queue_timeout,
+                validate_input=self.execution_request,
+                allow_read_only=True,
+            )
+            if not already_retried:
+                await self._reopen_message(db, successor)
+        except TaskConflict:
+            raise HTTPException(409, "Safe retry is unavailable") from None
+        await db.commit()
+        return {
+            "task_id": task.id,
+            "session_id": task.session_id,
+            "generation": successor.generation,
+            "run_id": successor.id,
+            "status": successor.status,
+        }
 
     async def _reopen_message(self, db, successor):
         task = await db.get(Task, successor.task_id)

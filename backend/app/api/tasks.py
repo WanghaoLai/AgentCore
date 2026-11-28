@@ -11,6 +11,7 @@ from app.api.streaming import EventStreamingResponse
 from app.auth import DB, CurrentUser
 from app.services.credentials import vault
 from app.tasks.events import task_event_stream, validate_cursor
+from app.tasks.recovery import TaskRecovery
 from app.tasks.service import cancel_task, submission_view, submit_task, task_detail
 from app.tasks.state import TaskStatus
 
@@ -22,7 +23,7 @@ class SubmitTask(Input):
     message: str = Field(min_length=1, max_length=20000, repr=False)
 
 
-class CancelTask(Input):
+class TaskRunInput(Input):
     generation: int = Field(strict=True, ge=1, le=2**32 - 1)
     run_id: UUID
 
@@ -71,7 +72,7 @@ async def detail(
 @router.post("/{task_id}/cancel")
 async def cancel(
     task_id: UUID,
-    payload: CancelTask,
+    payload: TaskRunInput,
     request: Request,
     response: Response,
     identity: CurrentUser,
@@ -88,6 +89,28 @@ async def cancel(
     response.headers["Cache-Control"] = "no-store"
     if result["status"] == TaskStatus.CANCELLING:
         response.status_code = 202
+    return result
+
+
+@router.post("/{task_id}/retry", status_code=202)
+async def retry(
+    task_id: UUID,
+    payload: TaskRunInput,
+    request: Request,
+    response: Response,
+    identity: CurrentUser,
+    db: DB,
+):
+    settings = task_settings(request)
+    recovery = TaskRecovery(settings, vault(request), request.app.state.signing_key)
+    result = await recovery.request_retry(
+        db,
+        identity,
+        str(task_id),
+        generation=payload.generation,
+        run_id=str(payload.run_id),
+    )
+    response.headers["Cache-Control"] = "no-store"
     return result
 
 

@@ -143,29 +143,35 @@ class MCPSnapshot:
             for name in names
         )
 
-    def native_configs(self):
+    def knowledge_catalog(self, server):
+        catalog = MCPManager(self.data_dir).knowledge_path(self.tenant_id, server.id)
+        for entry in (
+            catalog.parent.parent.parent,
+            catalog.parent.parent,
+            catalog.parent,
+            catalog,
+        ):
+            if entry.is_symlink():
+                raise MCPConfigError()
+        if catalog.exists():
+            return catalog
+        return (
+            Path(__file__).resolve().parents[2]
+            / "business_mcp"
+            / "sample_knowledge.json"
+        )
+
+    def native_configs(self, *, pinned_catalogs=None):
         from nanobot.config.schema import MCPServerConfig
 
         configurations, secrets = {}, set()
         for server in self.servers:
             if server.transport == "knowledge":
-                catalog = MCPManager(self.data_dir).knowledge_path(
-                    self.tenant_id, server.id
+                catalog = (
+                    self.knowledge_catalog(server)
+                    if pinned_catalogs is None
+                    else pinned_catalogs[server.id]
                 )
-                for entry in (
-                    catalog.parent.parent.parent,
-                    catalog.parent.parent,
-                    catalog.parent,
-                    catalog,
-                ):
-                    if entry.is_symlink():
-                        raise MCPConfigError()
-                if not catalog.exists():
-                    catalog = (
-                        Path(__file__).resolve().parents[2]
-                        / "business_mcp"
-                        / "sample_knowledge.json"
-                    )
                 configurations[server.id] = MCPServerConfig(
                     type="stdio",
                     command=sys.executable,

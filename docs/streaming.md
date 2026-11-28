@@ -102,3 +102,5 @@ Task 生命周期事件与对应状态同事务提交。Worker 会脱敏并合�
 显式取消使用 `POST /api/v1/tasks/{task_id}/cancel`，请求包含当前的 `generation` 和 `run_id`。运行中的任务返回 202，可继续订阅 `task.cancellation_requested`、`task.cancelled` 或 `task.needs_review`。 [Task 3.5 生命周期](phase3-task3.5.md)
 
 发生可安全恢复的失联时，`task.needs_review` 记录旧 Run 中断，随后同一事务中的 `task.retry_queued` 标明已排队的新 Run。SSE 继续使用当前 Task 的事件序号。收到 `task.native_turn_persisted` 后继续读取，最终结果以 `task.succeeded` 为准。 [Task 3.6 Checkpoint 与恢复](phase3-task3.6.md)
+
+`tool.execution_started`、`tool.execution_succeeded`、`tool.execution_failed_known_no_effect` 和 `tool.execution_unknown` 携带 `execution_id`、`capability_id` 和对应的 `state`，与各自的 MySQL 凭据更新同事务提交。工具状态事件之后继续读取任务流。 [Task 3.7 工具执行凭据](phase3-task3.7.md)

@@ -30,7 +30,33 @@ const eventTypes = new Set([
   "task.retry_queued",
   "task.native_turn_persisted",
   "task.review_closed",
+  "tool.execution_started",
+  "tool.execution_succeeded",
+  "tool.execution_failed_known_no_effect",
+  "tool.execution_unknown",
 ]);
+const toolStates = new Set([
+  "started",
+  "succeeded",
+  "failed_known_no_effect",
+  "unknown",
+]);
+
+function validEventData(event) {
+  const data = event.data;
+  if (event.type === "text.delta") return typeof data.delta === "string";
+  if (event.type.startsWith("tool.execution_")) {
+    return (
+      toolStates.has(data.state) &&
+      event.type === `tool.execution_${data.state}` &&
+      uuid.test(data.execution_id) &&
+      typeof data.capability_id === "string" &&
+      data.capability_id.length > 0 &&
+      data.capability_id.length <= 128
+    );
+  }
+  return phases.has(data.task_status);
+}
 
 export class TaskEventStreamError extends Error {
   constructor(code, options = {}) {
@@ -100,9 +126,7 @@ function parseEvent(frame, taskId, sessionId) {
     !event.data ||
     typeof event.data !== "object" ||
     Array.isArray(event.data) ||
-    (event.type === "text.delta"
-      ? typeof event.data.delta !== "string"
-      : !phases.has(event.data.task_status))
+    !validEventData(event)
   )
     throw new TaskEventStreamError("invalid_stream");
   return event;

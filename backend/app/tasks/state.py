@@ -56,6 +56,10 @@ class TaskConflict(RuntimeError):
     """The requested change no longer applies to the current execution."""
 
 
+class ToolOutcomeUnresolved(TaskConflict):
+    """Run settlement requires review of a tool outcome."""
+
+
 TASK_TERMINAL = frozenset(
     {
         TaskStatus.SUCCEEDED,

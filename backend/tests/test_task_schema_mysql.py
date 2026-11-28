@@ -392,7 +392,7 @@ async def test_retry_fences_old_generation_and_blocks_external_work(migrated):
 
         async def retry():
             async with factory.begin() as db:
-                return await TaskRepository(db).retry_before_external(
+                return await TaskRepository(db).retry(
                     target,
                     queue_timeout=timedelta(seconds=30),
                     validate_input=validate_fixture_input,
@@ -415,7 +415,7 @@ async def test_retry_fences_old_generation_and_blocks_external_work(migrated):
                 interrupt_reason=TaskReason.WORKER_SHUTDOWN,
             )
             with pytest.raises(TaskConflict, match="Safe retry"):
-                await repo.retry_before_external(
+                await repo.retry(
                     next_target,
                     queue_timeout=timedelta(seconds=30),
                     validate_input=validate_fixture_input,
@@ -612,7 +612,7 @@ async def test_database_rejects_invalid_scopes_keys_and_checks(migrated):
                 interrupt_reason=TaskReason.TOOL_EFFECT_UNKNOWN,
             )
             with pytest.raises(TaskConflict, match="Safe retry"):
-                await repo.retry_before_external(
+                await repo.retry(
                     target_for(submission),
                     queue_timeout=timedelta(seconds=30),
                     validate_input=validate_fixture_input,

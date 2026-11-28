@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import active_identity, require_write
 from app.db.schema import ChatSession, Message
-from app.db.task_schema import Task, TaskCheckpoint, TaskRun
+from app.db.task_schema import Task, TaskCheckpoint, TaskRun, ToolExecution
 from app.runtime.privacy import (
     TextRedactor,
     credential_values,
@@ -26,8 +26,16 @@ from app.runtime.types import RunEvent, RunRequest
 from app.services.credentials import resolve_model_secret
 from app.services.resources import fields, now
 from app.services.runtime_config import agent_runtime_config
+from app.tasks.knowledge import TaskKnowledge
 from app.tasks.repository import RunTarget, TaskRepository, TaskSubmission
-from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason, TaskStatus
+from app.tasks.state import (
+    RunStatus,
+    TaskAction,
+    TaskConflict,
+    TaskReason,
+    TaskStatus,
+    ToolOutcomeUnresolved,
+)
 
 
 class TaskInputUnavailable(TaskConflict):
@@ -39,7 +47,9 @@ def _digest(signing_key, purpose, *values):
     return hmac.digest(signing_key.encode(), payload.encode(), "sha256").hex()
 
 
-async def _agent_config(db, identity, agent_id, vault, signing_key, settings):
+async def _agent_config(
+    db, identity, agent_id, vault, signing_key, settings, *, version
+):
     agent, model, config, key = await agent_runtime_config(
         db, identity, agent_id, partial(resolve_model_secret, credential_vault=vault)
     )
@@ -56,7 +66,22 @@ async def _agent_config(db, identity, agent_id, vault, signing_key, settings):
         key,
         settings.harness.model_dump(mode="json"),
     )
-    return model.id, config, key, fingerprint
+    knowledge = None
+    if version == 2:
+        knowledge = TaskKnowledge.load(settings.data_dir, identity.tenant_id, agent_id)
+        fingerprint = _digest(
+            signing_key,
+            "task-config-v2",
+            fingerprint,
+            config.provider,
+            config.model,
+            config.base_url,
+            config.temperature,
+            config.max_tokens,
+            config.system_prompt,
+            list(knowledge.capabilities.values()),
+        )
+    return model.id, config, key, fingerprint, knowledge
 
 
 async def _existing(db, identity, idempotency_key, digest):
@@ -89,9 +114,16 @@ async def submit_task(
     if existing is not None:
         return existing
 
-    model_id, _, key, fingerprint = await _agent_config(
-        db, identity, agent_id, vault, signing_key, settings
-    )
+    from app.harness.managers import MCPConfigError
+
+    try:
+        model_id, _, key, fingerprint, _ = await _agent_config(
+            db, identity, agent_id, vault, signing_key, settings, version=2
+        )
+    except MCPConfigError:
+        raise HTTPException(
+            409, "Task knowledge configuration is unavailable"
+        ) from None
     task_id, session_id = str(uuid4()), str(uuid4())
     sealed = vault.encrypt_task_input(
         payload.message, tenant=identity.tenant_id, owner=identity.user_id, task=task_id
@@ -124,7 +156,7 @@ async def submit_task(
                 request_hmac=digest,
                 input_ciphertext=sealed,
                 input_key_version="v1",
-                config_version=1,
+                config_version=2,
                 config_ref=model_id,
                 config_digest=fingerprint,
                 max_runs=settings.task_max_runs,
@@ -243,6 +275,20 @@ async def task_detail(db, identity, task_id):
                 "event_id": str(checkpoint.event_seq),
             }
         )
+    executions = {}
+    for execution in await db.scalars(
+        select(ToolExecution)
+        .where(
+            ToolExecution.tenant_id == task.tenant_id, ToolExecution.task_id == task.id
+        )
+        .order_by(ToolExecution.started_at, ToolExecution.id)
+    ):
+        executions.setdefault(execution.run_id, []).append(
+            fields(
+                execution,
+                "id capability_id capability_revision state started_at finished_at",
+            )
+        )
     return {
         **submission_view(task),
         **fields(
@@ -257,6 +303,7 @@ async def task_detail(db, identity, task_id):
                     "id generation status reason started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
                 ),
                 "checkpoints": checkpoints.get(run.id, []),
+                "tool_executions": executions.get(run.id, []),
             }
             for run in runs
         ],
@@ -265,15 +312,21 @@ async def task_detail(db, identity, task_id):
 
 async def execution_request(db, run, *, settings, vault, signing_key):
     task = await db.get(Task, run.task_id)
-    if task.input_key_version != "v1" or task.config_version != 1:
+    if task.input_key_version != "v1" or task.config_version not in {1, 2}:
         raise TaskInputUnavailable("Unknown task input version")
     identity = await active_identity(db, task.tenant_id, task.user_id)
     if identity is None:
         raise TaskInputUnavailable("Task owner is unavailable")
     try:
         require_write(identity)
-        model_id, config, _, fingerprint = await _agent_config(
-            db, identity, task.agent_id, vault, signing_key, settings
+        model_id, config, _, fingerprint, knowledge = await _agent_config(
+            db,
+            identity,
+            task.agent_id,
+            vault,
+            signing_key,
+            settings,
+            version=task.config_version,
         )
     except (HTTPException, ValueError, RuntimeError):
         raise TaskInputUnavailable("Task configuration is unavailable") from None
@@ -299,6 +352,7 @@ async def execution_request(db, run, *, settings, vault, signing_key):
         config=config,
         user_id=task.user_id,
         task_id=task.id,
+        task_knowledge=knowledge,
     )
 
 
@@ -313,9 +367,18 @@ async def project_action(
     interrupt_reason: TaskReason | None = None,
 ):
     repo = TaskRepository(db)
-    run = await repo.transition(
-        target, action, worker_id=worker_id, interrupt_reason=interrupt_reason
-    )
+    try:
+        run = await repo.transition(
+            target, action, worker_id=worker_id, interrupt_reason=interrupt_reason
+        )
+    except ToolOutcomeUnresolved:
+        run = await repo.transition(
+            target,
+            TaskAction.INTERRUPT,
+            worker_id=worker_id,
+            interrupt_reason=TaskReason.TOOL_EFFECT_UNKNOWN,
+        )
+        terminal = None
     if run.finished_at is None:
         return run
     task = await db.get(Task, run.task_id)
