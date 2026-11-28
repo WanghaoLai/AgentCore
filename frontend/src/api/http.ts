@@ -18,6 +18,17 @@ export function authorizationHeaders(): Record<string, string> {
   const token = accessToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
+export function reportUnauthorized() {
+  unauthorized();
+}
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+  ) {
+    super(message);
+  }
+}
 export const http = axios.create({
   baseURL: apiBase,
   timeout: 15000,
@@ -31,8 +42,11 @@ http.interceptors.request.use((config) => {
 http.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (axios.isAxiosError(error) && error.response?.status === 401)
-      unauthorized();
+    if (axios.isCancel(error)) return Promise.reject(error);
+    const status = axios.isAxiosError(error)
+      ? error.response?.status
+      : undefined;
+    if (status === 401) reportUnauthorized();
     const messages: Record<string, string> = {
       credential_rejected: "服务商拒绝了 API Key，请检查密钥、地域或权限。",
       model_not_found: "服务商不支持此接口或模型不存在。",
@@ -50,17 +64,18 @@ http.interceptors.response.use(
       ? error.response?.data?.detail?.code
       : undefined;
     if (typeof code === "string" && Object.hasOwn(messages, code))
-      return Promise.reject(new Error(messages[code]));
+      return Promise.reject(new HttpError(messages[code], status));
     // Never surface backend error bodies, tracebacks or credential-bearing details.
     return Promise.reject(
-      new Error(
-        axios.isAxiosError(error) && error.response?.status === 404
+      new HttpError(
+        status === 404
           ? "该服务尚未接入，请联系管理员或使用演示空间。"
-          : axios.isAxiosError(error) && error.response?.status === 401
+          : status === 401
             ? "登录已过期，请重新登录。"
-            : axios.isAxiosError(error) && error.response?.status === 409
+            : status === 409
               ? "配置冲突或已更新，请刷新后核对再提交。"
               : "暂时无法连接服务，请稍后重试。",
+        status,
       ),
     );
   },

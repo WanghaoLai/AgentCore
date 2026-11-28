@@ -18,6 +18,8 @@ const names = {
   failed: "执行失败",
   cancelled: "已停止",
   blocked: "已拦截",
+  no_effect: "失败，未产生业务效果",
+  unknown: "效果待确认",
 };
 const reasons: Record<string, string> = {
   policy: "权限限制",
@@ -60,6 +62,9 @@ const reasons: Record<string, string> = {
         ><small v-if="tool.scopeId">{{
           tool.parentScopeId ? "子任务" : "根任务"
         }}</small>
+        <small v-if="tool.receiptId" class="tool-receipt"
+          >凭据 ID {{ tool.receiptId }}</small
+        >
       </div>
     </div>
   </div>
@@ -71,12 +76,21 @@ const reasons: Record<string, string> = {
   border-color: #c8d0d4;
 }
 .tool-state-icon.blocked,
-.tool-state.blocked {
+.tool-state.blocked,
+.tool-state-icon.unknown,
+.tool-state.unknown {
   color: #9b692d;
   border-color: #dec6a5;
+}
+.tool-state.no_effect {
+  color: #815b2f;
 }
 .tool-row small {
   color: #717b82;
   font-size: 10px;
+}
+.tool-receipt {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 </style>

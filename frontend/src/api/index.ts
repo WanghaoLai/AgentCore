@@ -232,7 +232,10 @@ export const sessionApi = {
   async remove(id: string) {
     await http.delete(`/sessions/${id}`);
   },
-  async messages(id: string): Promise<ChatSession["messages"]> {
+  async messages(
+    id: string,
+    signal?: AbortSignal,
+  ): Promise<ChatSession["messages"]> {
     const { data } = await http.get<
       Array<{
         id: string;
@@ -244,7 +247,7 @@ export const sessionApi = {
         error_code?: string | null;
         stop_reason?: string | null;
       }>
-    >(`/sessions/${id}/messages`);
+    >(`/sessions/${id}/messages`, signal ? { signal } : undefined);
     return data
       .filter((m) => m.role === "user" || m.role === "assistant")
       .map((m) => ({

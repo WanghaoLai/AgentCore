@@ -17,6 +17,7 @@ from app.observability.privacy import (
     alias,
     identifier,
     mask,
+    task_generation,
 )
 from app.runtime.privacy import public_usage
 
@@ -154,6 +155,10 @@ class RunTrace:
             }.items()
             if v is not None
         }
+        if task_id := identifier(request.task_id):
+            self.metadata["task_id"] = task_id
+            if generation := task_generation(request.task_generation):
+                self.metadata["task_generation"] = generation
         self.user_id = alias(service.key, request.user_id) if request.user_id else None
         if service.client is not None:
             try:
@@ -232,7 +237,7 @@ class RunTrace:
         except Exception:
             return None
 
-    def tool_start(self, call_id, public_call_id=None):
+    def tool_start(self, call_id, public_call_id=None, execution_id=None):
         if self.finished:
             return
         if call_id not in self.tools:
@@ -242,7 +247,10 @@ class RunTrace:
                 from app.harness.controller import current_run_context
 
                 context = current_run_context()
-                metadata = {"tool_call_id": identifier(public_call_id)}
+                metadata = {
+                    "tool_call_id": identifier(public_call_id),
+                    "tool_execution_id": identifier(execution_id),
+                }
                 if context:
                     metadata.update(
                         scope_id=identifier(context.scope_id),

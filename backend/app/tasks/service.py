@@ -9,7 +9,7 @@ from functools import partial
 from uuid import uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.auth import active_identity, require_write
@@ -209,11 +209,60 @@ def submission_view(task):
     }
 
 
+def _owner_scope(identity):
+    return (Task.tenant_id == identity.tenant_id, Task.user_id == identity.user_id)
+
+
+async def list_tasks(db, identity, *, limit, cursor=None, status=None):
+    query = (
+        select(Task, ChatSession.title)
+        .join(
+            ChatSession,
+            (ChatSession.tenant_id == Task.tenant_id)
+            & (ChatSession.id == Task.session_id),
+        )
+        .where(*_owner_scope(identity))
+    )
+    if cursor is not None:
+        previous = (
+            await db.execute(
+                select(Task.created_at, Task.id).where(
+                    *_owner_scope(identity), Task.id == cursor
+                )
+            )
+        ).one_or_none()
+        if previous is None:
+            raise HTTPException(404, "Task cursor not found")
+        query = query.where(
+            or_(
+                Task.created_at < previous.created_at,
+                (Task.created_at == previous.created_at) & (Task.id < previous.id),
+            )
+        )
+    if status is not None:
+        query = query.where(Task.status == status)
+    rows = (
+        await db.execute(
+            query.order_by(Task.created_at.desc(), Task.id.desc()).limit(limit + 1)
+        )
+    ).all()
+    return {
+        "items": [
+            {
+                **submission_view(task),
+                "title": title,
+                **fields(task, "agent_id created_at finished_at"),
+            }
+            for task, title in rows[:limit]
+        ],
+        "next_cursor": rows[limit - 1][0].id if len(rows) > limit else None,
+    }
+
+
 async def owned_task(db, identity, task_id, *, lock=False):
     query = select(Task).where(
         Task.id == task_id,
-        Task.tenant_id == identity.tenant_id,
-        Task.user_id == identity.user_id,
+        *_owner_scope(identity),
     )
     task = await db.scalar(query.with_for_update() if lock else query)
     if task is None:
@@ -253,6 +302,11 @@ async def cancel_task(db, identity, task_id, *, generation, run_id):
 
 async def task_detail(db, identity, task_id):
     task = await owned_task(db, identity, task_id)
+    title = await db.scalar(
+        select(ChatSession.title).where(
+            ChatSession.tenant_id == task.tenant_id, ChatSession.id == task.session_id
+        )
+    )
     runs = (
         await db.scalars(
             select(TaskRun)
@@ -276,6 +330,7 @@ async def task_detail(db, identity, task_id):
             }
         )
     executions = {}
+    unsafe_tool_runs = set()
     for execution in await db.scalars(
         select(ToolExecution)
         .where(
@@ -283,24 +338,47 @@ async def task_detail(db, identity, task_id):
         )
         .order_by(ToolExecution.started_at, ToolExecution.id)
     ):
+        if (
+            execution.state in {"started", "unknown"}
+            or execution.operation_key is not None
+        ):
+            unsafe_tool_runs.add(execution.run_id)
         executions.setdefault(execution.run_id, []).append(
             fields(
                 execution,
                 "id capability_id capability_revision state started_at finished_at",
             )
         )
+    current = runs[-1]
+    retry_available = (
+        task.status == TaskStatus.NEEDS_REVIEW
+        and task.stop_intent is None
+        and task.current_generation < task.max_runs
+        and current.reason in {TaskReason.LEASE_EXPIRED, TaskReason.WORKER_SHUTDOWN}
+        and current.id not in unsafe_tool_runs
+        and (not current.external_start_possible or task.config_version == 2)
+        and min(task.deadline_at, current.run_deadline_at or current.queue_deadline_at)
+        > now()
+        and any(
+            checkpoint["kind"] == "input_ready"
+            for checkpoint in checkpoints.get(current.id, [])
+        )
+    )
     return {
         **submission_view(task),
+        "title": title,
         **fields(
-            task, "agent_id reason stop_intent created_at deadline_at finished_at"
+            task,
+            "agent_id reason stop_intent created_at deadline_at finished_at max_runs",
         ),
         "last_event_seq": task.next_event_seq - 1,
         "last_event_id": str(task.next_event_seq - 1),
+        "retry_available": retry_available,
         "runs": [
             {
                 **fields(
                     run,
-                    "id generation status reason started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
+                    "id generation status reason retry_of_run_id queue_deadline_at started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
                 ),
                 "checkpoints": checkpoints.get(run.id, []),
                 "tool_executions": executions.get(run.id, []),
@@ -352,6 +430,7 @@ async def execution_request(db, run, *, settings, vault, signing_key):
         config=config,
         user_id=task.user_id,
         task_id=task.id,
+        task_generation=run.generation,
         task_knowledge=knowledge,
     )
 
@@ -406,7 +485,11 @@ async def project_action(
         usage.pop("total_tokens")
     for name, count in usage.items():
         setattr(run, name, count)
-    if isinstance(trace_id, str) and re.fullmatch(r"[a-f0-9]{32}", trace_id):
+    if (
+        run.trace_id is None
+        and isinstance(trace_id, str)
+        and re.fullmatch(r"[a-f0-9]{32}", trace_id)
+    ):
         run.trace_id = trace_id
     cancelled = run.status == RunStatus.CANCELLED
     status = "completed" if success else "cancelled" if cancelled else "failed"

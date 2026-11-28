@@ -39,6 +39,7 @@ class RunRequest:
     user_id: str | None = field(default=None, repr=False)
     visible_history: tuple[HistoryMessage, ...] = field(default=(), repr=False)
     task_id: str | None = None
+    task_generation: int | None = None
     model_admission: Callable[[], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )

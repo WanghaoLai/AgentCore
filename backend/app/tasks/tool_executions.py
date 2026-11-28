@@ -24,6 +24,12 @@ class OperationIdentity:
     retention: timedelta
 
 
+@dataclass(frozen=True, slots=True)
+class ToolInvocation:
+    execution_id: str
+    operation_key: str | None = field(repr=False)
+
+
 class ToolLedger:
     def __init__(self, sessions, target, worker_id, signing_key, ensure_active):
         self.sessions = sessions
@@ -55,7 +61,7 @@ class ToolLedger:
             raise ToolExecutionAborted("Tool admission could not be recorded") from None
         self.ensure_active()
         try:
-            result = await invoke(execution.operation_key)
+            result = await invoke(ToolInvocation(execution.id, execution.operation_key))
         except Exception:  # noqa: BLE001 - A tool exception cannot prove its effects.
             await self._finish(execution.id, "unknown")
             raise ToolExecutionAborted("Tool outcome needs review") from None

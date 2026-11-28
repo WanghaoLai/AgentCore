@@ -241,6 +241,21 @@ class TaskExecutor:
                     raise RuntimeError("Invalid runtime event sequence")
                 if event.type == "run.started":
                     trace_id = event.data.get("trace_id")
+                    if trace_id is not None:
+                        try:
+                            async with (
+                                asyncio.timeout(self.settings.task_heartbeat_s),
+                                self.sessions.begin() as db,
+                            ):
+                                await TaskRepository(db).record_trace(
+                                    control.target,
+                                    worker_id=self.worker_id,
+                                    trace_id=trace_id,
+                                )
+                        except (TaskConflict, SQLAlchemyError, TimeoutError):
+                            logger.warning(
+                                "Run trace association could not be recorded"
+                            )
                 elif event.type == "text.delta" and isinstance(
                     event.data.get("delta"), str
                 ):

@@ -12,10 +12,21 @@ export interface TaskEvent {
     task_status?: string;
     run_status?: string;
     reason?: string | null;
+    execution_id?: string;
+    capability_id?: string;
+    state?: "started" | "succeeded" | "failed_known_no_effect" | "unknown";
   };
 }
 
 export class TaskEventStreamError extends Error {
+  constructor(
+    code: string,
+    options?: {
+      status?: number;
+      lastEventId?: string;
+      minAvailableId?: string;
+    },
+  );
   code: string;
   status?: number;
   lastEventId?: string;

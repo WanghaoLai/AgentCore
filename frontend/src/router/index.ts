@@ -33,6 +33,18 @@ export const router = createRouter({
           meta: { title: "会话历史" },
         },
         {
+          path: "tasks",
+          name: "tasks",
+          component: () => import("@/views/TasksView.vue"),
+          meta: { title: "任务中心" },
+        },
+        {
+          path: "tasks/:taskId",
+          name: "task-detail",
+          component: () => import("@/views/TaskDetailView.vue"),
+          meta: { title: "执行详情" },
+        },
+        {
           path: "agents",
           name: "agents",
           component: () => import("@/views/AgentsView.vue"),

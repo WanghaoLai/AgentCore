@@ -348,7 +348,7 @@ class ToolGovernance:
                     "budget", self.controller.budget.snapshot()
                 )
 
-                async def perform(_operation_key=None):
+                async def perform(invocation=None):
                     operation = lambda: tool.execute(**params)
                     if self._tool_observer is not None:
                         return await self._tool_observer.execute(
@@ -356,6 +356,11 @@ class ToolGovernance:
                             public_call_id=progress_ticket.public_id
                             if progress_ticket
                             else None,
+                            **(
+                                {"execution_id": invocation.execution_id}
+                                if invocation is not None
+                                else {}
+                            ),
                         )
                     return await operation()
 

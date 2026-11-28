@@ -35,9 +35,9 @@ Task 2.8 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L27) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L78) | `EventStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
 | A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L14) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
-| A10 | [backend/app/observability/service.py](../backend/app/observability/service.py#L176) | `RunTrace.activate` | 上下文同 Task 进入退出，SDK create_task 继承。 |
-| A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L378) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
-| A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L94) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
+| A10 | [backend/app/observability/service.py](../backend/app/observability/service.py#L181) | `RunTrace.activate` | 上下文同 Task 进入退出，SDK create_task 继承。 |
+| A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L386) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |
+| A12 | [backend/app/observability/privacy.py](../backend/app/observability/privacy.py#L106) | `sanitize_span` | 导出白名单、UUID/别名、移除 payload 与异常。 |
 | A13 | [backend/app/services/resources.py](../backend/app/services/resources.py#L64) | `resource` | ChatSession 按 user_id 过滤；Agent/Model 按租户及共享/所有者过滤。 |
 | A14 | [backend/app/harness/governance.py](../backend/app/harness/governance.py#L50) | `ToolGovernance` | Task 2.4：受管执行入口的每 run 策略。 |
 | A15 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L90) | `NanobotRuntimeAdapter._check_input` | Task 2.4：SDK 前命令准入及必要对象校验。 |

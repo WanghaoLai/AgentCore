@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, HTTPException, Request, Response
+from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
 from pydantic import Field
 
 from app.api.contracts import Input
@@ -12,7 +12,13 @@ from app.auth import DB, CurrentUser
 from app.services.credentials import vault
 from app.tasks.events import task_event_stream, validate_cursor
 from app.tasks.recovery import TaskRecovery
-from app.tasks.service import cancel_task, submission_view, submit_task, task_detail
+from app.tasks.service import (
+    cancel_task,
+    list_tasks,
+    submission_view,
+    submit_task,
+    task_detail,
+)
 from app.tasks.state import TaskStatus
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
@@ -58,6 +64,23 @@ async def submit(
     response.headers["Location"] = f"/api/v1/tasks/{task.id}"
     response.headers["Cache-Control"] = "no-store"
     return submission_view(task)
+
+
+@router.get("")
+async def list_owned(
+    request: Request,
+    response: Response,
+    identity: CurrentUser,
+    db: DB,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    status: TaskStatus | None = None,
+    cursor: UUID | None = None,
+):
+    task_settings(request)
+    response.headers["Cache-Control"] = "no-store"
+    return await list_tasks(
+        db, identity, limit=limit, cursor=str(cursor) if cursor else None, status=status
+    )
 
 
 @router.get("/{task_id}")

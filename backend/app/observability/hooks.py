@@ -45,11 +45,14 @@ class ToolExecutionObserver:
     def blocked(self, reason):
         self._notify("tool_blocked", reason)
 
-    async def execute(self, invoke, *, public_call_id=None):
+    async def execute(self, invoke, *, public_call_id=None, execution_id=None):
         # Governed public IDs are per invocation. Direct calls get a local UUID;
         # native/provider IDs never become exported correlation identifiers.
         ticket = identifier(public_call_id) or uuid4().hex
-        self._notify("tool_start", ticket, ticket)
+        if execution_id is None:
+            self._notify("tool_start", ticket, ticket)
+        else:
+            self._notify("tool_start", ticket, ticket, execution_id)
         status = "failed"
         try:
             result = await invoke()

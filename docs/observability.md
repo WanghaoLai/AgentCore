@@ -123,3 +123,7 @@ npm run format:check
 ## Phase 2 当前范围阶段验收
 
 [Task 2.12 验收报告](phase2-acceptance.md) 汇总六组确定性对照、组合故障、真实 HTTP 重连与平台全回归。继续复用本体系；本轮全回归重新执行本机 OTLP/隐私/去重场景，未远端发布，也未重新验收远端新字段查询。实验中的合成报告 Token 与本机耗时只校验执行口径，不作为真实模型质量、费用账单或生产容量结论。
+
+## 持久化任务追踪
+
+任务详情按 Run 提供可复制的 Trace ID。使用 Langfuse 的 Trace 元数据 `task_id` 查看同一 Task 的多代次，`run_id`、`task_generation` 和 `agent_id` 可定位执行。已有 Tool Span 的观察元数据 `tool_execution_id` 对应任务详情的 MySQL 工具执行凭据。核对最终交付时，以 MySQL 的 Task 状态和 `result_committed` Checkpoint 为准。 [Task 3.8 设计与验收](phase3-task3.8.md)

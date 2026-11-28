@@ -57,7 +57,19 @@ ENUMS = {
         "end_turn",
     },
 }
-IDENTIFIERS = {"scope_id", "parent_scope_id", "tool_call_id"}
+IDENTIFIERS = {"scope_id", "parent_scope_id", "tool_call_id", "tool_execution_id"}
+
+
+def task_generation(value):
+    if type(value) is int and 1 <= value <= 2**32 - 1:
+        return str(value)
+    if (
+        isinstance(value, str)
+        and re.fullmatch(r"[1-9][0-9]{0,9}", value)
+        and int(value) <= 2**32 - 1
+    ):
+        return value
+    return None
 
 
 def safe_metadata(name, value):
@@ -112,7 +124,14 @@ def sanitize_span(span, key):
             "langfuse.trace.metadata.run_id",
             "langfuse.trace.metadata.agent_id",
             "langfuse.trace.metadata.tenant_id",
+            "langfuse.trace.metadata.task_id",
         } and (clean := identifier(value)):
+            attrs[name] = clean
+        if (
+            name == "langfuse.trace.metadata.task_generation"
+            and (clean := task_generation(value))
+            and identifier(source.get("langfuse.trace.metadata.task_id"))
+        ):
             attrs[name] = clean
         if (
             name == "langfuse.observation.metadata." + suffix

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from app.harness import HarnessConfig, RunContext, RunController
-from app.observability.privacy import mask
+from app.observability.privacy import mask, task_generation
 from app.observability.service import Observability, RunTrace
 from app.runtime.types import RunRequest
 from app.settings import Settings
@@ -108,6 +108,7 @@ def test_new_export_fields_are_fixed_enums_uuids_and_nonnegative_integers():
             "scope_id": public,
             "parent_scope_id": public,
             "tool_call_id": public,
+            "tool_execution_id": public,
             "model_attempts": 2,
             "queue_ms": 3,
         }
@@ -117,6 +118,7 @@ def test_new_export_fields_are_fixed_enums_uuids_and_nonnegative_integers():
         "scope_id": public,
         "parent_scope_id": public,
         "tool_call_id": public,
+        "tool_execution_id": public,
         "model_attempts": 2,
         "queue_ms": 3,
     }
@@ -127,6 +129,7 @@ def test_new_export_fields_are_fixed_enums_uuids_and_nonnegative_integers():
                 "native_stop_reason": PRIVATE,
                 "scope_id": PRIVATE,
                 "tool_call_id": PRIVATE,
+                "tool_execution_id": PRIVATE,
                 "model_attempts": True,
                 "queue_ms": -1,
                 "decision_code": PRIVATE,
@@ -134,6 +137,13 @@ def test_new_export_fields_are_fixed_enums_uuids_and_nonnegative_integers():
         )
         is None
     )
+
+
+def test_task_generation_export_accepts_only_bounded_canonical_values():
+    assert task_generation(1) == task_generation("1") == "1"
+    assert task_generation(2**32 - 1) == "4294967295"
+    for value in (0, -1, True, 2**32, "01", "4294967296", PRIVATE):
+        assert task_generation(value) is None
 
 
 def test_legacy_provider_uuid_is_not_exported_as_a_public_tool_identifier():

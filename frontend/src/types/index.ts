@@ -58,10 +58,18 @@ export interface ToolCall {
   id: string;
   name: string;
   status:
-    "requested" | "running" | "completed" | "failed" | "cancelled" | "blocked";
+    | "requested"
+    | "running"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "blocked"
+    | "no_effect"
+    | "unknown";
   reason?: string;
   scopeId?: string;
   parentScopeId?: string | null;
+  receiptId?: string;
   startedAt: string;
   finishedAt?: string;
 }
@@ -105,6 +113,68 @@ export interface ChatSession {
   archived: boolean;
   starred: boolean;
   messages: ChatMessage[];
+}
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "needs_review"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export interface TaskAddress {
+  task_id: string;
+  session_id: string;
+  status: TaskStatus;
+  generation: number;
+}
+
+export interface TaskSummary extends TaskAddress {
+  title: string;
+  agent_id: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface TaskRun {
+  id: string;
+  generation: number;
+  status: Exclude<TaskStatus, "needs_review"> | "interrupted";
+  reason: string | null;
+  retry_of_run_id: string | null;
+  trace_id: string | null;
+  queue_deadline_at: string;
+  started_at: string | null;
+  heartbeat_at: string | null;
+  run_deadline_at: string | null;
+  finished_at: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  checkpoints: {
+    kind: string;
+    event_id: string;
+    created_at: string;
+  }[];
+  tool_executions: {
+    id: string;
+    capability_id: string;
+    state: "started" | "succeeded" | "failed_known_no_effect" | "unknown";
+    started_at: string;
+    finished_at: string | null;
+  }[];
+}
+
+export interface TaskDetail extends TaskSummary {
+  reason: string | null;
+  stop_intent: string | null;
+  deadline_at: string;
+  max_runs: number;
+  last_event_id: string;
+  retry_available: boolean;
+  runs: TaskRun[];
 }
 export interface RunEvent {
   type:

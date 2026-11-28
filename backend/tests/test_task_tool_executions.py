@@ -89,7 +89,8 @@ async def test_operation_contract_passes_stable_key_and_deduplicates_effects(
         applied = []
         entered, release = asyncio.Event(), asyncio.Event()
 
-        async def issue(key):
+        async def issue(invocation):
+            key = invocation.operation_key
             requests.append(key)
             entered.set()
             await release.wait()
@@ -185,8 +186,8 @@ async def test_fault_windows_gate_effects_and_block_unsafe_retries(
 
         ledger = await admit(platform, message, ensure_active)
 
-        async def issue(operation_key):
-            effects.append(operation_key)
+        async def issue(invocation):
+            effects.append(invocation.operation_key)
             if phase == "response_lost":
                 raise TimeoutError("private remote outcome")
             if phase == "cancel_after_effect":
@@ -266,9 +267,9 @@ def hold():
     import signal
     signal.pause()
 
-async def issue(operation_key):
+async def issue(invocation):
     with Path(effects).open("a") as stream:
-        stream.write(operation_key + "\\n")
+        stream.write(invocation.operation_key + "\\n")
         stream.flush()
         os.fsync(stream.fileno())
     if phase == "before_response":

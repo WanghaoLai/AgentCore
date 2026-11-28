@@ -278,6 +278,14 @@ class TaskRepository:
         self._record_event(task, run, "task.native_turn_persisted", now)
         await self.db.flush()
 
+    async def record_trace(self, target: RunTarget, *, worker_id: str, trace_id: str):
+        if not isinstance(trace_id, str) or not re.fullmatch(r"[a-f0-9]{32}", trace_id):
+            return
+        _, run, _ = await self.check_external_admission(target, worker_id=worker_id)
+        if run.trace_id is None:
+            run.trace_id = trace_id
+            await self.db.flush()
+
     async def _external_run(self, target, worker_id):
         task, run = await self._lock_current(target)
         now = await self._now()
