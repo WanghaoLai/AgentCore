@@ -24,7 +24,7 @@ from app.settings import Settings, load_project_environment
 from app.tasks.dispatch import RUN_JOB, RunMessage, queue_client, stop_event
 from app.tasks.events import TaskTextWriter, runtime_events
 from app.tasks.repository import TaskRepository
-from app.tasks.service import execution_request, project_action
+from app.tasks.service import TaskInputUnavailable, execution_request, project_action
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
 from app.tasks.supervision import RunSupervisor
 
@@ -76,8 +76,17 @@ class TaskExecutor:
             result = await control.execute(self._execute_owned(run, control))
         except asyncio.CancelledError:
             with anyio.CancelScope(shield=True):
-                await self._finish_stop(control, shutdown=True)
+                await self._finish_stop(
+                    control, interrupt_reason=TaskReason.WORKER_SHUTDOWN
+                )
             raise
+        except TaskInputUnavailable:
+            if run.generation > 1:
+                await self._finish_stop(
+                    control, interrupt_reason=TaskReason.CHECKPOINT_UNAVAILABLE
+                )
+                return
+            result = (None, None)
         except TaskConflict:
             await self._finish_stop(control)
             return
@@ -131,11 +140,29 @@ class TaskExecutor:
                 control.target, worker_id=self.worker_id
             )
         control.ensure_active()
+
+        async def native_turn_persisted():
+            try:
+                async with (
+                    asyncio.timeout(self.settings.task_heartbeat_s),
+                    self.sessions.begin() as db,
+                ):
+                    await TaskRepository(db).record_native_turn(
+                        control.target, worker_id=self.worker_id
+                    )
+            except (TaskConflict, SQLAlchemyError, TimeoutError):
+                logger.warning("Native turn evidence could not be recorded")
+
         return await self._consume(
-            control, replace(request, model_admission=control.admit)
+            control,
+            replace(
+                request,
+                model_admission=control.admit,
+                native_turn_persisted=native_turn_persisted,
+            ),
         )
 
-    async def _finish_stop(self, control, *, shutdown=False):
+    async def _finish_stop(self, control, *, interrupt_reason=None):
         if control.cleanup_failed or getattr(self.runtime, "quarantined", False):
             self.quarantined = True
             logger.warning("Task worker quarantined after unconfirmed cleanup")
@@ -165,13 +192,13 @@ class TaskExecutor:
                             TaskAction.STOPPED,
                             worker_id=self.worker_id,
                         )
-                    elif shutdown:
+                    elif interrupt_reason is not None:
                         await project_action(
                             db,
                             control.target,
                             TaskAction.INTERRUPT,
                             worker_id=self.worker_id,
-                            interrupt_reason=TaskReason.WORKER_SHUTDOWN,
+                            interrupt_reason=interrupt_reason,
                         )
         except TaskConflict:
             # Expired or settled ownership is classified by the winning writer.

@@ -1,6 +1,7 @@
 """Transactional task writes. The caller owns the transaction and authorization."""
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from uuid import uuid4
@@ -8,7 +9,14 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.task_schema import Task, TaskEvent, TaskOutbox, TaskRun, ToolExecution
+from app.db.task_schema import (
+    Task,
+    TaskCheckpoint,
+    TaskEvent,
+    TaskOutbox,
+    TaskRun,
+    ToolExecution,
+)
 from app.tasks.state import (
     RUN_TERMINAL,
     TASK_TERMINAL,
@@ -22,6 +30,7 @@ from app.tasks.state import (
 )
 
 TEXT_EVENT_CHARS = 4096
+CHECKPOINT_VERSION = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,14 +226,25 @@ class TaskRepository:
 
     async def mark_external_start(self, target: RunTarget, *, worker_id: str) -> None:
         """Commit this boundary before starting external work."""
-        run = await self._external_run(target, worker_id)
+        task, run, now = await self._external_run(target, worker_id)
+        if run.external_start_possible:
+            raise TaskConflict("External work has already been admitted")
         run.external_start_possible = True
-        await self.db.flush()
+        await self._checkpoint(
+            task, run, "external_start_possible", "task.claimed", now
+        )
 
     async def check_external_admission(self, target: RunTarget, *, worker_id: str):
-        run = await self._external_run(target, worker_id)
+        _, run, _ = await self._external_run(target, worker_id)
         if not run.external_start_possible:
             raise TaskConflict("External work has not been admitted")
+
+    async def record_native_turn(self, target: RunTarget, *, worker_id: str):
+        task, run, now = await self._external_run(target, worker_id)
+        if not run.external_start_possible:
+            raise TaskConflict("External work has not been admitted")
+        self._record_event(task, run, "task.native_turn_persisted", now)
+        await self.db.flush()
 
     async def _external_run(self, target, worker_id):
         task, run = await self._lock_current(target)
@@ -233,7 +253,7 @@ class TaskRepository:
         view = self._owned_run(task, run, now)
         if view.status != RunStatus.RUNNING or view.deadline_elapsed:
             raise TaskConflict("External work may no longer start")
-        return run
+        return task, run, now
 
     async def append_text(
         self, target: RunTarget, *, worker_id: str, delta: str
@@ -262,7 +282,11 @@ class TaskRepository:
         await self.db.flush()
 
     async def retry_before_external(
-        self, target: RunTarget, *, queue_timeout: timedelta
+        self,
+        target: RunTarget,
+        *,
+        queue_timeout: timedelta,
+        validate_input: Callable[[AsyncSession, TaskRun], Awaitable[object]],
     ) -> TaskRun:
         """Create one successor for the target Run when no external work could start."""
         _require_positive(queue_timeout)
@@ -294,10 +318,15 @@ class TaskRepository:
         now = await self._now()
         if (
             task.current_generation >= task.max_runs
-            or task.deadline_at <= now
+            or self._deadline(task, run) <= now
             or run.external_start_possible
             or await self._has_tool_execution(run)
+            or not await self._trusted_input_boundary(task, run)
         ):
+            raise TaskConflict("Safe retry is unavailable")
+        await validate_input(self.db, run)
+        now = await self._now()
+        if self._deadline(task, run) <= now:
             raise TaskConflict("Safe retry is unavailable")
         task.current_generation += 1
         task.status = decision.task
@@ -305,6 +334,49 @@ class TaskRepository:
         return await self._queue(
             task, now, queue_timeout, previous=run, event=decision.event
         )
+
+    async def _trusted_input_boundary(self, task, run):
+        input_event = "task.submitted" if run.generation == 1 else "task.retry_queued"
+        checkpoints = (
+            await self.db.scalars(
+                select(TaskCheckpoint)
+                .where(
+                    TaskCheckpoint.tenant_id == run.tenant_id,
+                    TaskCheckpoint.run_id == run.id,
+                )
+                .with_for_update()
+            )
+        ).all()
+        if len(checkpoints) != 1:
+            return False
+        checkpoint = checkpoints[0]
+        if (
+            checkpoint.kind != "input_ready"
+            or checkpoint.schema_version != CHECKPOINT_VERSION
+            or checkpoint.config_digest != task.config_digest
+            or checkpoint.artifact_ref is not None
+            or checkpoint.artifact_digest is not None
+            or checkpoint.ordinal != checkpoint.event_seq
+        ):
+            return False
+        events = (
+            await self.db.execute(
+                select(TaskEvent.seq, TaskEvent.event_type)
+                .where(
+                    TaskEvent.tenant_id == run.tenant_id,
+                    TaskEvent.task_id == task.id,
+                    TaskEvent.run_id == run.id,
+                )
+                .order_by(TaskEvent.seq)
+                .limit(4)
+                .with_for_update()
+            )
+        ).all()
+        return [event.event_type for event in events] == [
+            input_event,
+            "task.claimed",
+            "task.needs_review",
+        ] and events[0].seq == checkpoint.event_seq
 
     async def _lock_task(self, target):
         return await self.db.scalar(
@@ -383,8 +455,36 @@ class TaskRepository:
             )
         )
         self._record_event(task, run, event, now)
-        await self.db.flush()
+        await self._checkpoint(task, run, "input_ready", event, now)
         return run
+
+    async def record_committed_result(self, task, run):
+        await self._checkpoint(
+            task, run, "result_committed", "task.succeeded", run.finished_at
+        )
+
+    async def _checkpoint(self, task, run, kind, anchor, now):
+        seq = task.next_event_seq - 1
+        await self.db.flush()
+        event = await self.db.get(TaskEvent, (task.tenant_id, task.id, seq))
+        if event is None or event.event_type != anchor or event.run_id != run.id:
+            raise TaskConflict("Task checkpoint event is unavailable")
+        self.db.add(
+            TaskCheckpoint(
+                id=str(uuid4()),
+                tenant_id=task.tenant_id,
+                task_id=task.id,
+                run_id=run.id,
+                generation=run.generation,
+                ordinal=seq,
+                kind=kind,
+                schema_version=CHECKPOINT_VERSION,
+                event_seq=seq,
+                config_digest=task.config_digest,
+                created_at=now,
+            )
+        )
+        await self.db.flush()
 
     async def _apply(self, task, run, decision: Transition, now):
         task.status = decision.task

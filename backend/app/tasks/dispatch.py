@@ -17,7 +17,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.lifecycle import database_resources
 from app.db.task_schema import TaskOutbox, TaskRun
+from app.services.credentials import CredentialVault
 from app.settings import Settings, load_project_environment
+from app.tasks.recovery import TaskRecovery
 from app.tasks.repository import RunTarget
 from app.tasks.service import project_action
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
@@ -96,11 +98,12 @@ class Delivery:
 
 
 class Relay:
-    def __init__(self, sessions, redis: ArqRedis, settings: Settings):
+    def __init__(self, sessions, redis: ArqRedis, settings: Settings, *, recovery=None):
         self.sessions = sessions
         self.redis = redis
         self.redelivery_s = settings.task_redelivery_s
         self.queue_name = settings.task_queue_name
+        self.recovery = recovery
 
     async def claim(self) -> list[Delivery]:
         async with self.sessions.begin() as db:
@@ -224,9 +227,13 @@ class Relay:
         for tenant_id, task_id, generation, lease_expired in candidates:
             try:
                 async with self.sessions.begin() as db:
+                    target = RunTarget(tenant_id, task_id, generation)
+                    if lease_expired and self.recovery is not None:
+                        await self.recovery.expire(db, target)
+                        continue
                     await project_action(
                         db,
-                        RunTarget(tenant_id, task_id, generation),
+                        target,
                         TaskAction.TIMEOUT
                         if not lease_expired
                         else TaskAction.INTERRUPT,
@@ -267,7 +274,10 @@ async def _main():
             raise RuntimeError("Task relay requires MySQL")
         redis = queue_client(settings)
         try:
-            relay = Relay(sessions, redis, settings)
+            recovery = TaskRecovery(
+                settings, CredentialVault(settings), settings.signing_key
+            )
+            relay = Relay(sessions, redis, settings, recovery=recovery)
             while not stop.is_set():
                 try:
                     await relay.tick()

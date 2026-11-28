@@ -100,3 +100,5 @@ Task 生命周期事件与对应状态同事务提交。Worker 会脱敏并合�
 前端 `subscribeTaskEvents` 复用 UTF-8 SSE 解码器。它按 ID 去重，网络断开或服务端短时异常时以退避间隔发起 GET 重连。应用应在事件处理完成后保存其 ID。任务终态会结束客户端订阅。 [Task 3.4 验收记录](phase3-task3.4.md) · [HTML SSE 标准](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header)
 
 显式取消使用 `POST /api/v1/tasks/{task_id}/cancel`，请求包含当前的 `generation` 和 `run_id`。运行中的任务返回 202，可继续订阅 `task.cancellation_requested`、`task.cancelled` 或 `task.needs_review`。 [Task 3.5 生命周期](phase3-task3.5.md)
+
+发生可安全恢复的失联时，`task.needs_review` 记录旧 Run 中断，随后同一事务中的 `task.retry_queued` 标明已排队的新 Run。SSE 继续使用当前 Task 的事件序号。收到 `task.native_turn_persisted` 后继续读取，最终结果以 `task.succeeded` 为准。 [Task 3.6 Checkpoint 与恢复](phase3-task3.6.md)

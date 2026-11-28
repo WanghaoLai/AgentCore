@@ -14,7 +14,7 @@ import uvicorn
 from app import main
 from app.auth import Identity
 from app.db.schema import Membership
-from app.db.task_schema import TaskEvent
+from app.db.task_schema import TaskCheckpoint, TaskEvent
 from app.runtime.types import RunEvent
 from app.tasks import events, worker
 from app.tasks.dispatch import RunMessage
@@ -105,6 +105,11 @@ async def test_cursor_authorization_and_pruned_prefix(task_platform):
         assert detail["last_event_seq"] == 3 and detail["last_event_id"] == "3"
 
         async with platform.sessions.begin() as db:
+            await db.execute(
+                delete(TaskCheckpoint).where(
+                    TaskCheckpoint.task_id == task_id, TaskCheckpoint.event_seq == 1
+                )
+            )
             await db.execute(
                 delete(TaskEvent).where(
                     TaskEvent.task_id == task_id, TaskEvent.seq == 1

@@ -145,6 +145,11 @@ async def claim(
         )
 
 
+async def validate_fixture_input(db, run):
+    task = await db.get(Task, run.task_id)
+    assert task.input_ciphertext == "test-ciphertext"
+
+
 def test_empty_mysql_migration_roundtrip_and_metadata(database_factory):  # noqa: F811
     with database_factory() as (engine, _), engine.begin() as connection:
         config = migration_config(connection)
@@ -388,7 +393,9 @@ async def test_retry_fences_old_generation_and_blocks_external_work(migrated):
         async def retry():
             async with factory.begin() as db:
                 return await TaskRepository(db).retry_before_external(
-                    target, queue_timeout=timedelta(seconds=30)
+                    target,
+                    queue_timeout=timedelta(seconds=30),
+                    validate_input=validate_fixture_input,
                 )
 
         first, second = await asyncio.gather(retry(), retry())
@@ -409,7 +416,9 @@ async def test_retry_fences_old_generation_and_blocks_external_work(migrated):
             )
             with pytest.raises(TaskConflict, match="Safe retry"):
                 await repo.retry_before_external(
-                    next_target, queue_timeout=timedelta(seconds=30)
+                    next_target,
+                    queue_timeout=timedelta(seconds=30),
+                    validate_input=validate_fixture_input,
                 )
             runs = (
                 await db.scalars(
@@ -534,17 +543,17 @@ async def test_database_rejects_invalid_scopes_keys_and_checks(migrated):
             checkpoint = dict(
                 id=new_id(),
                 **scope,
-                ordinal=1,
-                kind="input_ready",
+                ordinal=2,
+                kind="tool_boundary",
                 schema_version=1,
                 event_seq=1,
                 config_digest=submission.config_digest,
             )
             await db.execute(insert(TaskCheckpoint).values(**checkpoint))
             for changes in (
-                {"id": new_id(), "ordinal": 2, "generation": 2},
-                {"id": new_id(), "ordinal": 2, "event_seq": 100},
-                {"id": new_id(), "ordinal": 2, "artifact_ref": "orphan-ref"},
+                {"id": new_id(), "ordinal": 3, "generation": 2},
+                {"id": new_id(), "ordinal": 3, "event_seq": 100},
+                {"id": new_id(), "ordinal": 3, "artifact_ref": "orphan-ref"},
             ):
                 with pytest.raises(DBAPIError):
                     async with db.begin_nested():
@@ -604,7 +613,9 @@ async def test_database_rejects_invalid_scopes_keys_and_checks(migrated):
             )
             with pytest.raises(TaskConflict, match="Safe retry"):
                 await repo.retry_before_external(
-                    target_for(submission), queue_timeout=timedelta(seconds=30)
+                    target_for(submission),
+                    queue_timeout=timedelta(seconds=30),
+                    validate_input=validate_fixture_input,
                 )
     finally:
         await engine.dispose()

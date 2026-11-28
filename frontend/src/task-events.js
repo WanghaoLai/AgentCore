@@ -28,6 +28,7 @@ const eventTypes = new Set([
   "task.timed_out",
   "task.needs_review",
   "task.retry_queued",
+  "task.native_turn_persisted",
   "task.review_closed",
 ]);
 

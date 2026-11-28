@@ -369,6 +369,7 @@ class ConfiguredNanobotRuntime:
                                 if controller:
                                     controller.record_stop(StopReason.CLEANUP_FAILED)
                                 raise
+                unsubscribe = None
                 try:
                     key = resolved_key(config)
                     adapter = NanobotRuntimeAdapter(
@@ -426,6 +427,18 @@ class ConfiguredNanobotRuntime:
                                 )
                             else:
                                 await restore_visible_history(bot, run)
+                    if run.native_turn_persisted is not None:
+
+                        async def observe_persisted_turn(event):
+                            if (
+                                event.context.session_key
+                                == f"agentcore:{run.session_id}"
+                            ):
+                                await run.native_turn_persisted()
+
+                        unsubscribe = bot.runtime.on_session_turn_persisted(
+                            observe_persisted_turn
+                        )
                     ready = True
                     yield adapter
                 except (asyncio.CancelledError, GeneratorExit):
@@ -441,6 +454,8 @@ class ConfiguredNanobotRuntime:
                         )
                     raise
                 finally:
+                    if unsubscribe is not None:
+                        unsubscribe()
                     if controller:
                         controller.begin_cleanup()
                     # Cleanup rebinds in its own Task and releases before return.

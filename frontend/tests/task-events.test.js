@@ -107,6 +107,37 @@ test("accepts drained terminal and uint64-safe cursors", async () => {
   );
 });
 
+test("continues across a retry and local persistence until MySQL confirms success", async () => {
+  const nextRun = {
+    generation: 2,
+    run_id: "d5896c86-b2ab-43d2-a1fa-86f08f692c4b",
+  };
+  const records = [
+    ["task.needs_review", "needs_review", {}],
+    ["task.retry_queued", "queued", nextRun],
+    ["task.native_turn_persisted", "running", nextRun],
+    ["task.succeeded", "succeeded", nextRun],
+  ];
+  const events = [];
+  const result = await streamTaskEvents({
+    taskId,
+    fetchImpl: async () =>
+      bytewise(
+        records
+          .map(([type, task_status, run], index) =>
+            frame(index + 1, type, { task_status }, run),
+          )
+          .join(""),
+      ),
+    onEvent: (event) => events.push([event.type, event.generation]),
+  });
+  assert.deepEqual(
+    events,
+    records.map(([type, , run]) => [type, run.generation ?? 1]),
+  );
+  assert.deepEqual(result, { lastEventId: "4" });
+});
+
 test("reports an expired cursor without advancing or retrying it", async () => {
   let calls = 0;
   await assert.rejects(

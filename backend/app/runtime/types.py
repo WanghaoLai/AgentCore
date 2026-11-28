@@ -39,6 +39,9 @@ class RunRequest:
     model_admission: Callable[[], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )
+    native_turn_persisted: Callable[[], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass

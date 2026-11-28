@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import active_identity, require_write
 from app.db.schema import ChatSession, Message
-from app.db.task_schema import Task, TaskRun
+from app.db.task_schema import Task, TaskCheckpoint, TaskRun
 from app.runtime.privacy import (
     TextRedactor,
     credential_values,
@@ -28,6 +28,10 @@ from app.services.resources import fields, now
 from app.services.runtime_config import agent_runtime_config
 from app.tasks.repository import RunTarget, TaskRepository, TaskSubmission
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason, TaskStatus
+
+
+class TaskInputUnavailable(TaskConflict):
+    """Stored input, authorization, or the pinned configuration cannot be used."""
 
 
 def _digest(signing_key, purpose, *values):
@@ -123,7 +127,7 @@ async def submit_task(
                 config_version=1,
                 config_ref=model_id,
                 config_digest=fingerprint,
-                max_runs=1,
+                max_runs=settings.task_max_runs,
                 timeout=timedelta(
                     seconds=settings.task_queue_timeout_s + settings.task_run_timeout_s
                 ),
@@ -224,6 +228,21 @@ async def task_detail(db, identity, task_id):
             .order_by(TaskRun.generation)
         )
     ).all()
+    checkpoints = {}
+    for checkpoint in await db.scalars(
+        select(TaskCheckpoint)
+        .where(
+            TaskCheckpoint.tenant_id == task.tenant_id,
+            TaskCheckpoint.task_id == task.id,
+        )
+        .order_by(TaskCheckpoint.event_seq)
+    ):
+        checkpoints.setdefault(checkpoint.run_id, []).append(
+            {
+                **fields(checkpoint, "kind schema_version created_at"),
+                "event_id": str(checkpoint.event_seq),
+            }
+        )
     return {
         **submission_view(task),
         **fields(
@@ -232,10 +251,13 @@ async def task_detail(db, identity, task_id):
         "last_event_seq": task.next_event_seq - 1,
         "last_event_id": str(task.next_event_seq - 1),
         "runs": [
-            fields(
-                run,
-                "id generation status reason started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
-            )
+            {
+                **fields(
+                    run,
+                    "id generation status reason started_at heartbeat_at lease_expires_at run_deadline_at finished_at trace_id input_tokens output_tokens total_tokens",
+                ),
+                "checkpoints": checkpoints.get(run.id, []),
+            }
             for run in runs
         ],
     }
@@ -244,27 +266,34 @@ async def task_detail(db, identity, task_id):
 async def execution_request(db, run, *, settings, vault, signing_key):
     task = await db.get(Task, run.task_id)
     if task.input_key_version != "v1" or task.config_version != 1:
-        raise ValueError("Unknown task input version")
+        raise TaskInputUnavailable("Unknown task input version")
     identity = await active_identity(db, task.tenant_id, task.user_id)
     if identity is None:
-        raise ValueError("Task owner is unavailable")
-    require_write(identity)
-    model_id, config, _, fingerprint = await _agent_config(
-        db, identity, task.agent_id, vault, signing_key, settings
-    )
+        raise TaskInputUnavailable("Task owner is unavailable")
+    try:
+        require_write(identity)
+        model_id, config, _, fingerprint = await _agent_config(
+            db, identity, task.agent_id, vault, signing_key, settings
+        )
+    except (HTTPException, ValueError, RuntimeError):
+        raise TaskInputUnavailable("Task configuration is unavailable") from None
     if (
         task.config_ref != model_id
         or task.model_config_id != model_id
         or not hmac.compare_digest(task.config_digest, fingerprint)
     ):
-        raise ValueError("Task configuration has changed")
-    return RunRequest(
-        vault.decrypt_task_input(
+        raise TaskInputUnavailable("Task configuration has changed")
+    try:
+        message = vault.decrypt_task_input(
             task.input_ciphertext,
             tenant=task.tenant_id,
             owner=task.user_id,
             task=task.id,
-        ),
+        )
+    except RuntimeError:
+        raise TaskInputUnavailable("Task input cannot be decrypted") from None
+    return RunRequest(
+        message,
         task.session_id,
         run_id=run.id,
         config=config,
@@ -283,7 +312,8 @@ async def project_action(
     trace_id=None,
     interrupt_reason: TaskReason | None = None,
 ):
-    run = await TaskRepository(db).transition(
+    repo = TaskRepository(db)
+    run = await repo.transition(
         target, action, worker_id=worker_id, interrupt_reason=interrupt_reason
     )
     if run.finished_at is None:
@@ -359,4 +389,6 @@ async def project_action(
         )
         .values(last_message_at=run.finished_at, updated_at=run.finished_at)
     )
+    if success:
+        await repo.record_committed_result(task, run)
     return run
