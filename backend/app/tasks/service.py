@@ -194,6 +194,7 @@ async def task_detail(db, identity, task_id):
         **submission_view(task),
         **fields(task, "agent_id reason created_at deadline_at finished_at"),
         "last_event_seq": task.next_event_seq - 1,
+        "last_event_id": str(task.next_event_seq - 1),
         "runs": [
             fields(
                 run,

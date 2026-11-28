@@ -21,6 +21,8 @@ from app.tasks.state import (
     decide_transition,
 )
 
+TEXT_EVENT_CHARS = 4096
+
 
 @dataclass(frozen=True, slots=True)
 class TaskSubmission:
@@ -187,6 +189,32 @@ class TaskRepository:
         run.external_start_possible = True
         await self.db.flush()
 
+    async def append_text(
+        self, target: RunTarget, *, worker_id: str, delta: str
+    ) -> None:
+        """Append bounded, already redacted text frames under the execution fence."""
+        if not delta or len(delta) > TEXT_EVENT_CHARS * 16:
+            raise ValueError("Task text batch is outside its bounds")
+        task, run = await self._lock_current(target)
+        now = await self._now()
+        self._require_owner(run, worker_id, now)
+        if (
+            task.status != TaskStatus.RUNNING
+            or run.status != RunStatus.RUNNING
+            or not run.external_start_possible
+            or self._deadline(task, run) <= now
+        ):
+            raise TaskConflict("Task text can no longer be appended")
+        for start in range(0, len(delta), TEXT_EVENT_CHARS):
+            self._record_event(
+                task,
+                run,
+                "text.delta",
+                now,
+                {"delta": delta[start : start + TEXT_EVENT_CHARS]},
+            )
+        await self.db.flush()
+
     async def retry_before_external(
         self, target: RunTarget, *, queue_timeout: timedelta
     ) -> TaskRun:
@@ -327,7 +355,13 @@ class TaskRepository:
         self._record_event(task, run, decision.event, now)
         await self.db.flush()
 
-    def _record_event(self, task, run, event, now):
+    def _record_event(self, task, run, event, now, payload=None):
+        if payload is None:
+            payload = {
+                "task_status": task.status,
+                "run_status": run.status,
+                "reason": task.reason,
+            }
         self.db.add(
             TaskEvent(
                 tenant_id=task.tenant_id,
@@ -338,11 +372,7 @@ class TaskRepository:
                 event_type=event,
                 schema_version=1,
                 created_at=now,
-                payload={
-                    "task_status": task.status,
-                    "run_status": run.status,
-                    "reason": task.reason,
-                },
+                payload=payload,
             )
         )
         task.next_event_seq += 1

@@ -73,3 +73,28 @@ SSE 响应继承 FastAPI `StreamingResponse`，对 ASGI 2.3/2.4 都并行监听 
 页面通过 `AbortController` 支持停止请求，离开页面时也会取消；回答使用 `textContent` 显示。客户端不自动重试或重连，避免重复 POST 执行工具。收到 `run.failed` 或终止事件前连接结束时，会明确标记回答未完成或执行失败。
 
 参考官方接口行为：[Starlette StreamingResponse](https://starlette.dev/responses/#streamingresponse)、[MDN Fetch ReadableStream](https://developer.mozilla.org/en-US/docs/Web/API/Streams_API/Using_readable_streams)。
+
+## 持久化任务 SSE
+
+任务提交与执行见 [Task 3.3 验收记录](phase3-task3.3.md)。用带 Bearer 鉴权的 `GET /api/v1/tasks/{task_id}/events` 订阅，首次回放可省略 `Last-Event-ID` 或填写 `0`。重连发送最后成功处理的 ID，服务端从下一个已提交事件开始。
+
+```text
+id: 3
+event: text.delta
+data: {"type":"text.delta","task_id":"…","session_id":"…","run_id":"…","generation":1,"seq":"3","schema_version":1,"created_at":"…","data":{"delta":"你好"}}
+
+```
+
+序号在同一个 Task 内单调递增，跨 Run 继续累加。SSE 的 `id` 和 JSON 的 `seq` 都用十进制字符串。任务详情提供 `last_event_id`，客户端可从当前快照订阅后续事件。若要获得完整时间线，从 `0` 回放。
+
+| 响应 | 行为 |
+| --- | --- |
+| 200 | 回放历史并追尾新提交的事件。15 秒无新事件时发送没有 ID 的 `: ping` 心跳。 |
+| 204 | 任务已终结且游标已追上。 |
+| 401 / 404 | 凭据失效或当前用户无法读取任务。 |
+| 422 | 游标格式无效或超出已提交的最新 ID。 |
+| 410 | 游标落在已裁剪的历史之前。返回 `event_cursor_expired`、`min_available_id` 和 `last_event_id`。重新取详情后可恢复订阅。 |
+
+Task 生命周期事件与对应状态同事务提交。Worker 会脱敏并合并文本增量，单条 `text.delta` 最多 4096 个 Unicode 字符。任务成功后，完整最终回答从受保护的会话消息接口读取。订阅使用短 MySQL 事务，并在每个查询批次重新验证身份。单连接最多 5 分钟，到达 JWT 有效期也会结束。离开页面或断线只关闭订阅，Worker 按已领取的任务继续运行。
+
+前端 `subscribeTaskEvents` 复用 UTF-8 SSE 解码器。它按 ID 去重，网络断开或服务端短时异常时以退避间隔发起 GET 重连。应用应在事件处理完成后保存其 ID。任务终态会结束客户端订阅。 [Task 3.4 验收记录](phase3-task3.4.md) · [HTML SSE 标准](https://html.spec.whatwg.org/multipage/server-sent-events.html#the-last-event-id-header)

@@ -84,6 +84,7 @@ async def current_user(
     identity = await active_identity(db, claims["tenant"], claims["sub"])
     if identity is None:
         raise unauthorized()
+    request.state.auth_expires_at = int(claims["exp"])
     return identity
 
 

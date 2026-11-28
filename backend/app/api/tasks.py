@@ -7,8 +7,10 @@ from fastapi import APIRouter, Header, HTTPException, Request, Response
 from pydantic import Field
 
 from app.api.contracts import Input
+from app.api.streaming import EventStreamingResponse
 from app.auth import DB, CurrentUser
 from app.services.credentials import vault
+from app.tasks.events import task_event_stream, validate_cursor
 from app.tasks.service import submission_view, submit_task, task_detail
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
@@ -58,3 +60,31 @@ async def detail(
     task_settings(request)
     response.headers["Cache-Control"] = "no-store"
     return await task_detail(db, identity, str(task_id))
+
+
+@router.get("/{task_id}/events", response_class=EventStreamingResponse)
+async def events(
+    task_id: UUID,
+    request: Request,
+    identity: CurrentUser,
+    db: DB,
+    last_event_id: Annotated[str | None, Header()] = None,
+):
+    task_settings(request)
+    task = str(task_id)
+    cursor, drained = await validate_cursor(db, identity, task, last_event_id)
+    # The dependency used for authorization is request-scoped by default.
+    # Release its transaction before starting the long-lived read stream.
+    await db.close()
+    if drained:
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    return EventStreamingResponse(
+        task_event_stream(
+            request.app.state.db_sessions,
+            identity,
+            task,
+            cursor,
+            expires_at=request.state.auth_expires_at,
+        ),
+        no_store=True,
+    )

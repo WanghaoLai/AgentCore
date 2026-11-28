@@ -1,9 +1,10 @@
+import { readSse, SseFormatError, SseReadError } from "./sse.js";
+
 const eventTypes = new Set([
   "run.started", "text.delta", "tool.started", "tool.completed", "tool.failed",
   "run.completed", "run.failed",
   "harness.decision", "harness.warning", "budget.updated",
 ]);
-const maxEventSize = 1024 * 1024;
 const harnessTypes = new Set(["harness.decision", "harness.warning", "budget.updated"]);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const phases = new Set(["requested", "running", "completed", "failed", "cancelled", "blocked"]);
@@ -57,21 +58,11 @@ export async function streamChat({
     throw protocolError();
   }
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let buffer = "", eventName = "", dataLines = [], eventSize = 0;
   let runId, assignedSession;
-  let terminal = false;
   let harnessSequence = 0;
-
-  async function line(value) {
-    if (value === "") {
-      const data = dataLines.join("\n");
-      const type = eventName;
-      eventName = "";
-      dataLines = [];
-      eventSize = 0;
-      if (!data || !eventTypes.has(type)) return;
+  try {
+    const completed = await readSse(response.body, async ({ type, data }) => {
+      if (!eventTypes.has(type)) return;
       let event;
       try { event = JSON.parse(data); } catch { throw protocolError(); }
       if (event?.type !== type || typeof event.run_id !== "string" || typeof event.session_id !== "string"
@@ -105,44 +96,13 @@ export async function streamChat({
         const code = Object.hasOwn(failures, event.data.code) ? event.data.code : "agent_execution_failed";
         throw new ChatStreamError(failureMessage(code), code);
       }
-      terminal = type === "run.completed";
-      return;
-    }
-    if (value.startsWith(":")) return; // Heartbeat/comment.
-    eventSize += value.length;
-    if (eventSize > maxEventSize) throw protocolError();
-    const colon = value.indexOf(":");
-    const key = colon < 0 ? value : value.slice(0, colon);
-    const field = colon < 0 ? "" : value.slice(colon + 1).replace(/^ /, "");
-    if (key === "event") eventName = field;
-    if (key === "data") dataLines.push(field);
-  }
-
-  async function consume(final = false) {
-    while (!terminal) {
-      const match = /\r\n|\r|\n/.exec(buffer);
-      if (!match) break;
-      // A CRLF delimiter can straddle two network chunks.
-      if (!final && match[0] === "\r" && match.index === buffer.length - 1) break;
-      const value = buffer.slice(0, match.index);
-      buffer = buffer.slice(match.index + match[0].length);
-      await line(value);
-    }
-    if (!terminal && buffer.length + eventSize > maxEventSize) throw protocolError();
-  }
-
-  try {
-    while (!terminal) {
-      const { value, done } = await reader.read();
-      buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
-      await consume(done);
-      if (done) break;
-    }
-    if (!terminal) throw new ChatStreamError("连接提前结束，回答可能不完整", "unexpected_eof");
+      return type === "run.completed";
+    });
+    if (!completed) throw new ChatStreamError("连接提前结束，回答可能不完整", "unexpected_eof");
     return { runId, sessionId: assignedSession };
-  } finally {
-    // Release the socket on completion, protocol error, callback error or abort.
-    try { await reader.cancel(); } catch { /* Already aborted/closed. */ }
-    reader.releaseLock();
+  } catch (error) {
+    if (error instanceof SseFormatError) throw protocolError();
+    if (error instanceof SseReadError) throw error.cause;
+    throw error;
   }
 }

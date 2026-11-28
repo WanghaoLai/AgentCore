@@ -219,8 +219,10 @@ async def test_real_worker_with_duplicate_deliveries_only_runs_the_pinned_sdk_on
                 assert [event.event_type for event in events] == [
                     "task.submitted",
                     "task.claimed",
+                    "text.delta",
                     "task.succeeded",
                 ]
+                assert events[2].payload == {"delta": "result [REDACTED]"}
                 assistant = await db.scalar(
                     select(Message).where(
                         Message.run_id == run.id, Message.role == "assistant"

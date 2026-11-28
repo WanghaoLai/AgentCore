@@ -32,8 +32,8 @@ Task 2.8 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 | A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L96) | `build_bot` | 显式 Provider/受管 Registry 装配；Task 2.8 为选中能力传入原生 MCPProvider。 |
 | A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L281) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
 | A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L173) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
-| A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L19) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
-| A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L67) | `ChatStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
+| A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L27) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
+| A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L78) | `EventStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |
 | A09 | [backend/app/observability/hooks.py](../backend/app/observability/hooks.py#L14) | `ToolObservationHook` | 只观察工具生命周期，无治理准入。 |
 | A10 | [backend/app/observability/service.py](../backend/app/observability/service.py#L176) | `RunTrace.activate` | 上下文同 Task 进入退出，SDK create_task 继承。 |
 | A11 | [backend/app/observability/service.py](../backend/app/observability/service.py#L378) | `RunTrace.finish` | 结束残余 Span 和已有工具 Span，防重复 generation。 |

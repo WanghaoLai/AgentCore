@@ -2,7 +2,9 @@
 
 import asyncio
 import logging
+import os
 from contextlib import aclosing, suppress
+from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
@@ -14,11 +16,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.lifecycle import database_resources
 from app.observability import Observability
-from app.runtime.configured import ConfiguredNanobotRuntime
+from app.runtime.configured import ConfiguredNanobotRuntime, resolved_key
+from app.runtime.privacy import credential_values
 from app.runtime.types import RunEvent
 from app.services.credentials import CredentialVault
 from app.settings import Settings, load_project_environment
 from app.tasks.dispatch import RUN_JOB, RunMessage, queue_client, stop_event
+from app.tasks.events import TaskTextWriter, runtime_events
 from app.tasks.repository import TaskRepository
 from app.tasks.service import execution_request, project_action
 from app.tasks.state import TaskAction, TaskConflict, TaskReason
@@ -68,7 +72,7 @@ class TaskExecutor:
                     await TaskRepository(db).mark_external_start(
                         target, worker_id=self.worker_id
                     )
-                terminal, trace_id = await self._consume(request)
+                terminal, trace_id = await self._consume(target, request)
         except TimeoutError:
             await self._timeout(target)
             return
@@ -80,8 +84,12 @@ class TaskExecutor:
                     interrupt_reason=TaskReason.WORKER_SHUTDOWN,
                 )
             raise
-        except (SQLAlchemyError, TaskConflict):
-            # Ownership or commit is uncertain. MySQL can classify the lease.
+        except TaskConflict:
+            # A write fence can close while a text batch is pending.
+            await self._timeout(target)
+            return
+        except SQLAlchemyError:
+            # A commit may be uncertain. MySQL can classify the lease.
             raise
         except Exception:  # noqa: BLE001 - Configuration and SDK errors may contain secrets.
             terminal = None
@@ -104,9 +112,18 @@ class TaskExecutor:
             # A terminal frame can arrive after the MySQL execution deadline.
             await self._timeout(target)
 
-    async def _consume(self, request):
+    async def _consume(self, target, request):
+        secrets = (
+            self.runtime.secrets
+            | credential_values(dict(os.environ))
+            | {resolved_key(request.config)}
+        )
+        writer = TaskTextWriter(self.sessions, target, self.worker_id, secrets)
         terminal = trace_id = None
-        async with aclosing(self.runtime.stream(request)) as events:
+        async with (
+            aclosing(self.runtime.stream(request)) as source,
+            aclosing(runtime_events(source, writer)) as events,
+        ):
             async for event in events:
                 if (
                     event.run_id != request.run_id
@@ -116,8 +133,22 @@ class TaskExecutor:
                     raise RuntimeError("Invalid runtime event sequence")
                 if event.type == "run.started":
                     trace_id = event.data.get("trace_id")
+                elif event.type == "text.delta" and isinstance(
+                    event.data.get("delta"), str
+                ):
+                    await writer.push(event.data["delta"])
                 elif event.type in {"run.completed", "run.failed"}:
                     terminal = event
+        completed = terminal is not None and terminal.type == "run.completed"
+        await writer.finish(completed=completed)
+        if completed and isinstance(terminal.data.get("content"), str):
+            terminal = replace(
+                terminal,
+                data={
+                    **terminal.data,
+                    "content": writer.redactor.redact(terminal.data["content"]),
+                },
+            )
         return terminal or RunEvent.failed(request), trace_id
 
     async def _settle(self, target, action, **kwargs):
