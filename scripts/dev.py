@@ -100,9 +100,12 @@ def healthy(port, path):
 
 
 class Supervisor:
-    def __init__(self, backend_port=8000, frontend_port=5173, *, reload=False):
+    def __init__(
+        self, backend_port=8000, frontend_port=5173, *, reload=False, with_tasks=False
+    ):
         self.backend_port, self.frontend_port = backend_port, frontend_port
         self.reload = reload
+        self.with_tasks = with_tasks
         self.directory = ROOT / ".local/dev"
         self.instance = uuid4().hex
         self.stopping = threading.Event()
@@ -192,6 +195,8 @@ class Supervisor:
                     "PYTHONPATH": str(ROOT / "backend"),
                     "PYTHONUNBUFFERED": "1",
                 }
+                if self.with_tasks:
+                    backend_env["DURABLE_TASKS_ENABLED"] = "true"
                 command = [
                     python,
                     "-m",
@@ -211,6 +216,17 @@ class Supervisor:
                 backend = self.launch("backend", command, cwd=ROOT, env=backend_env)
                 if not self.ready(backend, self.backend_port, "/health"):
                     return
+                if self.with_tasks:
+                    for name, module in (
+                        ("task-relay", "dispatch"),
+                        ("task-worker", "worker"),
+                    ):
+                        self.launch(
+                            name,
+                            [python, "-m", f"app.tasks.{module}"],
+                            cwd=ROOT,
+                            env=backend_env,
+                        )
                 print(f"正在启动前端（{self.frontend_port}）…", flush=True)
                 frontend_env = {
                     **os.environ,
@@ -294,6 +310,11 @@ def main():
     start_parser.add_argument(
         "--reload", action="store_true", help="启用后端代码热重载"
     )
+    start_parser.add_argument(
+        "--with-tasks",
+        action="store_true",
+        help="启用任务 API 并启动独立 Relay 和 Worker",
+    )
     commands.add_parser("stop", help="停止当前项目的一键启动实例")
     args = parser.parse_args()
     try:
@@ -301,7 +322,10 @@ def main():
             stop(ROOT / ".local/dev")
         else:
             supervisor = Supervisor(
-                args.backend_port, args.frontend_port, reload=args.reload
+                args.backend_port,
+                args.frontend_port,
+                reload=args.reload,
+                with_tasks=args.with_tasks,
             )
             for signum in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(signum, lambda *_: supervisor.stopping.set())

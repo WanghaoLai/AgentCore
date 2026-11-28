@@ -230,9 +230,12 @@ class ConfiguredNanobotRuntime:
         self.mcp_manager = MCPManager(data_dir)
 
     def _new_controller(self, request):
-        if not self.harness.enabled:
+        policy = self.harness
+        if request.task_id is not None:
+            policy = policy.model_copy(update={"enabled": True})
+        if not policy.enabled:
             return None
-        return RunController(RunContext.from_request(request, self.harness))
+        return RunController(RunContext.from_request(request, policy))
 
     @asynccontextmanager
     async def _admission(self, controller):
@@ -278,7 +281,7 @@ class ConfiguredNanobotRuntime:
     async def adapter(self, run, trace=None, *, controller=None):
         controller = controller or self._new_controller(run)
         ready = False
-        governance = None
+        governance = mcp_snapshot = skill_snapshot = None
         try:
             if controller:
                 controller.queue()
@@ -293,22 +296,26 @@ class ConfiguredNanobotRuntime:
                     if controller:
                         from app.harness.governance import ToolGovernance
 
-                        document = self.mcp_manager.read(config.tenant_id)
-                        mcp_snapshot = self.mcp_manager.snapshot(
-                            config.tenant_id, config.agent_id, document=document
-                        )
-                        from app.harness.skills import SkillManager
+                        if run.task_id is None:
+                            document = self.mcp_manager.read(config.tenant_id)
+                            mcp_snapshot = self.mcp_manager.snapshot(
+                                config.tenant_id, config.agent_id, document=document
+                            )
+                            from app.harness.skills import SkillManager
 
-                        skill_snapshot = SkillManager(self.data_dir).snapshot(
-                            config.tenant_id,
-                            config.agent_id,
-                            document,
-                            controller.context.policy.disabled_skills,
-                        )
+                            skill_snapshot = SkillManager(self.data_dir).snapshot(
+                                config.tenant_id,
+                                config.agent_id,
+                                document,
+                                controller.context.policy.disabled_skills,
+                            )
                         governance = ToolGovernance(
                             controller,
                             tool_observer=_tool_observer(trace, controller),
-                            mcp_grants=mcp_snapshot.grants,
+                            mcp_grants=mcp_snapshot.grants
+                            if mcp_snapshot
+                            else frozenset(),
+                            model_only=run.task_id is not None,
                         )
                     location = runtime_location(self.data_dir, run)
                     workspace, path = location.workspace, location.source
@@ -327,7 +334,7 @@ class ConfiguredNanobotRuntime:
                             **({"governance": governance} if governance else {}),
                             **(
                                 {"mcp_snapshot": mcp_snapshot}
-                                if governance and mcp_snapshot.servers
+                                if mcp_snapshot and mcp_snapshot.servers
                                 else {}
                             ),
                         )
@@ -369,7 +376,7 @@ class ConfiguredNanobotRuntime:
                         controller=controller,
                         governance=governance,
                     )
-                    if governance is not None and mcp_snapshot.servers:
+                    if mcp_snapshot is not None and mcp_snapshot.servers:
                         with controller.activate():
                             # Reject before starting any MCP transport. The SDK
                             # repeats admission at its input boundary.
@@ -391,20 +398,21 @@ class ConfiguredNanobotRuntime:
                                 except Exception:  # noqa: BLE001 - Optional telemetry fails open.
                                     controller.record_observer_failure()
                     if controller:
-                        if skill_snapshot.entries:
+                        if skill_snapshot is not None and skill_snapshot.entries:
                             bot.runtime.add_context_provider(
                                 skill_snapshot.provider(workspace, run.session_id)
                             )
-                        from app.harness.knowledge import (
-                            read_shared_knowledge,
-                            shared_knowledge_provider,
-                        )
-
-                        knowledge = read_shared_knowledge(self.data_dir, config)
-                        if knowledge is not None:
-                            bot.runtime.add_context_provider(
-                                shared_knowledge_provider(knowledge, run.session_id)
+                        if run.task_id is None:
+                            from app.harness.knowledge import (
+                                read_shared_knowledge,
+                                shared_knowledge_provider,
                             )
+
+                            knowledge = read_shared_knowledge(self.data_dir, config)
+                            if knowledge is not None:
+                                bot.runtime.add_context_provider(
+                                    shared_knowledge_provider(knowledge, run.session_id)
+                                )
                     if run.visible_history:
                         with controller.activate() if controller else nullcontext():
                             if controller:

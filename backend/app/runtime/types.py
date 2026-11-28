@@ -34,6 +34,7 @@ class RunRequest:
     config: RuntimeConfig | None = None
     user_id: str | None = field(default=None, repr=False)
     visible_history: tuple[HistoryMessage, ...] = field(default=(), repr=False)
+    task_id: str | None = None
 
 
 @dataclass

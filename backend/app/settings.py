@@ -2,12 +2,18 @@ import os
 import secrets
 from pathlib import Path
 
+from dotenv import load_dotenv
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.harness import HarnessConfig
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def load_project_environment():
+    load_dotenv(ROOT / ".env", override=False)
+    load_dotenv(ROOT / "backend/.env", override=False)
 
 
 class Settings(BaseSettings):
@@ -24,6 +30,14 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_base_url: str = "http://localhost:3000"
+    durable_tasks_enabled: bool = False
+    task_redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
+    task_queue_name: str = Field(
+        default="agentcore:tasks:v1", pattern=r"^[a-zA-Z0-9:_-]{1,80}$"
+    )
+    task_queue_timeout_s: int = Field(default=300, ge=1, le=86400)
+    task_run_timeout_s: int = Field(default=180, ge=1, le=3600)
+    task_redelivery_s: int = Field(default=30, ge=1, le=600)
     harness: HarnessConfig = Field(default_factory=HarnessConfig)
 
     def signing_key(self) -> str:

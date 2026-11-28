@@ -81,23 +81,28 @@ async def current_user(
             raise unauthorized()
     except jwt.InvalidTokenError:
         raise unauthorized() from None
-    row = (
-        await db.execute(
-            select(Membership)
-            .join(User, User.id == Membership.user_id)
-            .join(Tenant)
-            .where(
-                Membership.user_id == claims["sub"],
-                Membership.tenant_id == claims["tenant"],
-                Membership.status == "active",
-                User.status == "active",
-                Tenant.status == "active",
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
+    identity = await active_identity(db, claims["tenant"], claims["sub"])
+    if identity is None:
         raise unauthorized()
-    return Identity(row.user_id, row.tenant_id, row.role_code)
+    return identity
+
+
+async def active_identity(db, tenant_id: str, user_id: str) -> Identity | None:
+    membership = await db.scalar(
+        select(Membership)
+        .join(User, User.id == Membership.user_id)
+        .join(Tenant)
+        .where(
+            Membership.user_id == user_id,
+            Membership.tenant_id == tenant_id,
+            Membership.status == "active",
+            User.status == "active",
+            Tenant.status == "active",
+        )
+    )
+    if membership is None:
+        return None
+    return Identity(membership.user_id, membership.tenant_id, membership.role_code)
 
 
 CurrentUser = Annotated[Identity, Depends(current_user)]

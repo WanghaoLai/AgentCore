@@ -48,19 +48,35 @@ class CredentialVault:
     def encrypt(
         self, plaintext: str, *, tenant: str, owner: str, credential: str
     ) -> str:
-        nonce = os.urandom(12)
-        aad = f"agentcore:v1:{tenant}:{owner}:{credential}".encode()
-        return base64.urlsafe_b64encode(
-            nonce + self._cipher.encrypt(nonce, plaintext.encode(), aad)
-        ).decode()
+        return self._encrypt(plaintext, f"agentcore:v1:{tenant}:{owner}:{credential}")
 
     def decrypt(
         self, ciphertext: str, *, tenant: str, owner: str, credential: str
     ) -> str:
+        return self._decrypt(ciphertext, f"agentcore:v1:{tenant}:{owner}:{credential}")
+
+    def encrypt_task_input(self, plaintext: str, *, tenant: str, owner: str, task: str):
+        return self._encrypt(
+            plaintext, f"agentcore:task-input:v1:{tenant}:{owner}:{task}"
+        )
+
+    def decrypt_task_input(
+        self, ciphertext: str, *, tenant: str, owner: str, task: str
+    ):
+        return self._decrypt(
+            ciphertext, f"agentcore:task-input:v1:{tenant}:{owner}:{task}"
+        )
+
+    def _encrypt(self, plaintext: str, binding: str) -> str:
+        nonce = os.urandom(12)
+        return base64.urlsafe_b64encode(
+            nonce + self._cipher.encrypt(nonce, plaintext.encode(), binding.encode())
+        ).decode()
+
+    def _decrypt(self, ciphertext: str, binding: str) -> str:
         try:
             data = base64.urlsafe_b64decode(ciphertext)
-            aad = f"agentcore:v1:{tenant}:{owner}:{credential}".encode()
-            return self._cipher.decrypt(data[:12], data[12:], aad).decode()
+            return self._cipher.decrypt(data[:12], data[12:], binding.encode()).decode()
         except (ValueError, InvalidTag, UnicodeError):
             raise RuntimeError(
                 "Stored credential cannot be decrypted; restore the encryption key or replace the credential"
@@ -77,6 +93,12 @@ def vault(request):
 
 async def model_secret(db, row, identity, request):
     if row.credential_id:
+        return await resolve_model_secret(db, row, identity, vault(request))
+    return None
+
+
+async def resolve_model_secret(db, row, identity, credential_vault: CredentialVault):
+    if row.credential_id:
         credential = await db.get(ModelCredential, row.credential_id)
         if (
             credential is None
@@ -88,7 +110,7 @@ async def model_secret(db, row, identity, request):
             raise HTTPException(409, {"code": "credential_unavailable"})
         try:
             return SecretStr(
-                vault(request).decrypt(
+                credential_vault.decrypt(
                     credential.ciphertext,
                     tenant=credential.tenant_id,
                     owner=credential.owner_user_id,

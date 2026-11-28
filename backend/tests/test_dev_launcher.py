@@ -87,6 +87,31 @@ def test_start_stop_controls_only_owned_processes_and_aligns_proxy(launcher):
     dev.stop(supervisor.directory)  # Idempotent stop with no active instance.
 
 
+def test_task_mode_starts_and_stops_separate_processes(launcher):
+    supervisor, commands = launcher
+    supervisor.with_tasks = True
+    thread, errors = start_thread(supervisor)
+    try:
+        wait_for(lambda: len(supervisor.children) == 4)
+        assert [name for name, _, _ in commands] == [
+            "backend",
+            "task-relay",
+            "task-worker",
+            "frontend",
+        ]
+        assert commands[1][1][-2:] == ["-m", "app.tasks.dispatch"]
+        assert commands[2][1][-2:] == ["-m", "app.tasks.worker"]
+        assert all(
+            entry[2]["DURABLE_TASKS_ENABLED"] == "true" for entry in commands[:3]
+        )
+        dev.stop(supervisor.directory)
+    finally:
+        supervisor.stopping.set()
+        thread.join(5)
+    assert not errors
+    assert all(child.poll() is not None for _, child in supervisor.children)
+
+
 def test_duplicate_start_cannot_clean_up_another_instance(launcher):
     supervisor, _ = launcher
     thread, errors = start_thread(supervisor)

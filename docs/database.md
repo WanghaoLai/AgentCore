@@ -79,7 +79,7 @@ MySQL 保存平台会话归属与过滤后的用户可见消息。nanobot 原生
 - token 数非负；total_tokens 不小于已知输入输出之和。
 - error_code 仅 agent_execution_failed、client_disconnected、server_shutdown，不保存原始异常。
 
-启动恢复只面向单 worker：将上次进程遗留的 streaming 标记为 failed/server_shutdown。双存储没有跨系统事务，进程异常可能导致 SDK 历史与可见消息需要人工核对。删除平台会话不自动擦除 SDK 原生存储。
+聊天 API 启动时仅把聊天会话遗留的 streaming 标记为 failed/server_shutdown。持久化任务使用 Relay 检测过期排队与执行租约。双存储没有跨系统事务，进程异常可能导致 SDK 历史与可见消息需要人工核对。删除平台会话不自动擦除 SDK 原生存储。
 
 ## 验证
 

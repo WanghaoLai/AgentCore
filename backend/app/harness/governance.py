@@ -51,11 +51,17 @@ class ToolGovernance:
     """One root run's fail-closed policy; no raw Tool proxies or second registry."""
 
     def __init__(
-        self, controller: RunController, *, tool_observer=None, mcp_grants=frozenset()
+        self,
+        controller: RunController,
+        *,
+        tool_observer=None,
+        mcp_grants=frozenset(),
+        model_only=False,
     ):
         self.controller = controller
         self._tool_observer = tool_observer
         self._mcp_grants = frozenset(mcp_grants)
+        self._model_only = model_only
         self._mcp_binding = None
         self.mcp_secrets = frozenset()
         self._command_name: Callable[[str], str | None] | None = None
@@ -96,6 +102,8 @@ class ToolGovernance:
 
     def _registration(self, registry, tool):
         context = self._require_run()
+        if self._model_only:
+            return False
         identity = self._mcp_identity(tool)
         previous = self._mcp_identity(registry.get(tool.name))
         if identity is not None:
@@ -186,7 +194,7 @@ class ToolGovernance:
 
     def _allowed(self, tool, params) -> bool:
         context = self._require_run()
-        if tool.name in context.policy.denied_tools:
+        if self._model_only or tool.name in context.policy.denied_tools:
             return False
         identity = self._mcp_identity(tool)
         if identity is not None:

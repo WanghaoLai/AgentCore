@@ -12,13 +12,14 @@ from app.api.harness import router as harness_router
 from app.api.models import router as model_router
 from app.api.platform import router as platform_router
 from app.api.streaming import ChatStreamingResponse, event_stream
+from app.api.tasks import router as tasks_router
 from app.db.async_engine import verify_connection
 from app.db.lifecycle import database_lifespan
 from app.observability import Observability
 from app.runtime.configured import ConfiguredNanobotRuntime
 from app.services.chat import ChatRun, prepare_chat, recover_interrupted
 from app.services.credentials import CredentialVault
-from app.settings import Settings
+from app.settings import Settings, load_project_environment
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -26,11 +27,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     import nanobot  # Verify the real SDK is installed, without starting a provider.
-    from dotenv import load_dotenv
     from nanobot.config.home import set_home_path
 
-    load_dotenv(PROJECT_ROOT / ".env", override=False)
-    load_dotenv(PROJECT_ROOT / "backend/.env", override=False)
+    load_project_environment()
     settings = Settings()
     app.state.settings = settings
     app.state.signing_key = settings.signing_key()
@@ -64,6 +63,7 @@ app = FastAPI(
 app.include_router(platform_router)
 app.include_router(model_router)
 app.include_router(harness_router)
+app.include_router(tasks_router)
 
 
 @app.exception_handler(RequestValidationError)

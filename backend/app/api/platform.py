@@ -284,6 +284,7 @@ async def sessions(identity: CurrentUser, db: DB):
             .where(
                 ChatSession.tenant_id == identity.tenant_id,
                 ChatSession.user_id == identity.user_id,
+                ChatSession.execution_mode == "chat",
             )
             .order_by(ChatSession.updated_at.desc())
         )
@@ -326,6 +327,8 @@ async def update_session(
 async def delete_session(resource_id: UUID, identity: CurrentUser, db: DB):
     require_write(identity)
     row = await resource(db, ChatSession, resource_id, identity, lock=True)
+    if row.execution_mode == "durable":
+        raise HTTPException(409, "Session belongs to a durable task")
     await require_idle(db, row)
     await db.execute(delete(Message).where(Message.session_id == row.id))
     await db.delete(row)

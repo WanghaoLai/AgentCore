@@ -1,6 +1,7 @@
 import asyncio
 import os
 from dataclasses import dataclass, field
+from functools import partial
 
 import anyio
 from fastapi import HTTPException, Request
@@ -8,8 +9,7 @@ from sqlalchemy import func, select, update
 
 from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
-from app.db.schema import Agent, ChatSession, Message, ModelConfig
-from app.runtime.configured import resolved_key
+from app.db.schema import ChatSession, Message
 from app.runtime.privacy import (
     TextRedactor,
     credential_values,
@@ -17,9 +17,10 @@ from app.runtime.privacy import (
     public_stop_reason,
 )
 from app.runtime.storage import HISTORY_CHARS, HISTORY_MESSAGE_CHARS, HISTORY_MESSAGES
-from app.runtime.types import HistoryMessage, RunEvent, RunRequest, RuntimeConfig
+from app.runtime.types import HistoryMessage, RunEvent, RunRequest
 from app.services.credentials import model_secret
 from app.services.resources import commit, now, require_idle, resource
+from app.services.runtime_config import agent_runtime_config
 
 
 @dataclass
@@ -155,28 +156,11 @@ async def prepare_chat(
         db.add(session)
     if session.status != "active":
         raise HTTPException(409, "Session is archived")
-    agent = await resource(db, Agent, session.agent_id, identity)
-    if not agent.is_enabled or not agent.model_config_id:
-        raise HTTPException(409, "Agent is unavailable")
-    model = await resource(db, ModelConfig, agent.model_config_id, identity)
-    if not model.is_enabled:
-        raise HTTPException(409, "Model is disabled")
-    config = RuntimeConfig(
-        identity.tenant_id,
-        agent.id,
-        model.provider,
-        model.model,
-        model.base_url,
-        model.credential_ref,
-        float(model.temperature) if model.temperature is not None else 0.7,
-        model.max_tokens or 8192,
-        agent.system_prompt or "",
-        api_key=await model_secret(db, model, identity, request),
+    if session.execution_mode == "durable":
+        raise HTTPException(409, "Session belongs to a durable task")
+    _, _, config, key = await agent_runtime_config(
+        db, identity, session.agent_id, partial(model_secret, request=request)
     )
-    try:
-        resolved_key(config)
-    except ValueError:
-        raise HTTPException(409, "Model credentials need local configuration") from None
     await require_idle(db, session)
     await db.flush()
     history = []
@@ -211,7 +195,6 @@ async def prepare_chat(
     redactor = TextRedactor(
         request.app.state.runtime.secrets | credential_values(dict(os.environ))
     )
-    key = resolved_key(config)
     if key:
         redactor.secrets.add(key)
     visible = redactor.redact(payload.message)
@@ -251,7 +234,12 @@ async def recover_interrupted(factory):
     async with factory() as db:
         await db.execute(
             update(Message)
-            .where(Message.status == "streaming")
+            .where(
+                Message.status == "streaming",
+                Message.session_id.in_(
+                    select(ChatSession.id).where(ChatSession.execution_mode == "chat")
+                ),
+            )
             .values(
                 status="failed",
                 error_code="server_shutdown",

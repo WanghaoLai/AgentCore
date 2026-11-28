@@ -1,0 +1,314 @@
+"""Authorized task submission, claim-time input and atomic message projection."""
+
+import hmac
+import json
+import os
+import re
+from datetime import timedelta
+from functools import partial
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.auth import active_identity, require_write
+from app.db.schema import ChatSession, Message
+from app.db.task_schema import Task, TaskRun
+from app.runtime.privacy import (
+    TextRedactor,
+    credential_values,
+    public_error_code,
+    public_stop_reason,
+    public_usage,
+)
+from app.runtime.types import RunEvent, RunRequest
+from app.services.credentials import resolve_model_secret
+from app.services.resources import fields, now
+from app.services.runtime_config import agent_runtime_config
+from app.tasks.repository import RunTarget, TaskRepository, TaskSubmission
+from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
+
+
+def _digest(signing_key, purpose, *values):
+    payload = json.dumps([purpose, *values], ensure_ascii=True, separators=(",", ":"))
+    return hmac.digest(signing_key.encode(), payload.encode(), "sha256").hex()
+
+
+async def _agent_config(db, identity, agent_id, vault, signing_key, settings):
+    agent, model, config, key = await agent_runtime_config(
+        db, identity, agent_id, partial(resolve_model_secret, credential_vault=vault)
+    )
+    fingerprint = _digest(
+        signing_key,
+        "task-config-v1",
+        identity.tenant_id,
+        identity.user_id,
+        agent.id,
+        agent.updated_at.isoformat(),
+        model.id,
+        model.updated_at.isoformat(),
+        model.credential_id,
+        key,
+        settings.harness.model_dump(mode="json"),
+    )
+    return model.id, config, key, fingerprint
+
+
+async def _existing(db, identity, idempotency_key, digest):
+    task = await db.scalar(
+        select(Task).where(
+            Task.tenant_id == identity.tenant_id,
+            Task.user_id == identity.user_id,
+            Task.idempotency_key == idempotency_key,
+        )
+    )
+    if task is not None and not hmac.compare_digest(task.request_hmac, digest):
+        raise HTTPException(409, "Idempotency key belongs to another submission")
+    return task
+
+
+async def submit_task(
+    db, identity, payload, idempotency_key, *, settings, vault, signing_key, secrets
+):
+    require_write(identity)
+    agent_id = str(payload.agent_id)
+    digest = _digest(
+        signing_key,
+        "task-submit-v1",
+        identity.tenant_id,
+        identity.user_id,
+        agent_id,
+        payload.message,
+    )
+    existing = await _existing(db, identity, idempotency_key, digest)
+    if existing is not None:
+        return existing
+
+    model_id, _, key, fingerprint = await _agent_config(
+        db, identity, agent_id, vault, signing_key, settings
+    )
+    task_id, session_id = str(uuid4()), str(uuid4())
+    sealed = vault.encrypt_task_input(
+        payload.message, tenant=identity.tenant_id, owner=identity.user_id, task=task_id
+    )
+    redactor = TextRedactor(secrets | credential_values(dict(os.environ)) | {key})
+    visible = redactor.redact(payload.message)
+    submitted_at = now()
+    session = ChatSession(
+        id=session_id,
+        tenant_id=identity.tenant_id,
+        user_id=identity.user_id,
+        agent_id=agent_id,
+        execution_mode="durable",
+        title=visible[:80] or "新任务",
+        next_message_sequence=3,
+        last_message_at=submitted_at,
+    )
+    db.add(session)
+    try:
+        await db.flush()
+        run = await TaskRepository(db).create(
+            TaskSubmission(
+                task_id=task_id,
+                tenant_id=identity.tenant_id,
+                user_id=identity.user_id,
+                agent_id=agent_id,
+                model_config_id=model_id,
+                session_id=session_id,
+                idempotency_key=idempotency_key,
+                request_hmac=digest,
+                input_ciphertext=sealed,
+                input_key_version="v1",
+                config_version=1,
+                config_ref=model_id,
+                config_digest=fingerprint,
+                max_runs=1,
+                timeout=timedelta(
+                    seconds=settings.task_queue_timeout_s + settings.task_run_timeout_s
+                ),
+                queue_timeout=timedelta(seconds=settings.task_queue_timeout_s),
+            )
+        )
+        db.add_all(
+            [
+                Message(
+                    tenant_id=identity.tenant_id,
+                    session_id=session_id,
+                    run_id=run.id,
+                    sequence=1,
+                    role="user",
+                    content=visible,
+                    status="completed",
+                    finished_at=submitted_at,
+                ),
+                Message(
+                    tenant_id=identity.tenant_id,
+                    session_id=session_id,
+                    run_id=run.id,
+                    sequence=2,
+                    role="assistant",
+                    content="",
+                    status="streaming",
+                ),
+            ]
+        )
+        await db.commit()
+    except IntegrityError:
+        # An identical request can win the unique key after our first read.
+        await db.rollback()
+        existing = await _existing(db, identity, idempotency_key, digest)
+        if existing is not None:
+            return existing
+        raise
+    return await db.get(Task, task_id)
+
+
+def submission_view(task):
+    return {
+        "task_id": task.id,
+        "session_id": task.session_id,
+        "status": task.status,
+        "generation": task.current_generation,
+    }
+
+
+async def task_detail(db, identity, task_id):
+    task = await db.scalar(
+        select(Task).where(
+            Task.id == task_id,
+            Task.tenant_id == identity.tenant_id,
+            Task.user_id == identity.user_id,
+        )
+    )
+    if task is None:
+        raise HTTPException(404, "Task not found")
+    runs = (
+        await db.scalars(
+            select(TaskRun)
+            .where(TaskRun.tenant_id == task.tenant_id, TaskRun.task_id == task.id)
+            .order_by(TaskRun.generation)
+        )
+    ).all()
+    return {
+        **submission_view(task),
+        **fields(task, "agent_id reason created_at deadline_at finished_at"),
+        "last_event_seq": task.next_event_seq - 1,
+        "runs": [
+            fields(
+                run,
+                "id generation status reason started_at finished_at trace_id input_tokens output_tokens total_tokens",
+            )
+            for run in runs
+        ],
+    }
+
+
+async def execution_request(db, run, *, settings, vault, signing_key):
+    task = await db.get(Task, run.task_id)
+    if task.input_key_version != "v1" or task.config_version != 1:
+        raise ValueError("Unknown task input version")
+    identity = await active_identity(db, task.tenant_id, task.user_id)
+    if identity is None:
+        raise ValueError("Task owner is unavailable")
+    require_write(identity)
+    model_id, config, _, fingerprint = await _agent_config(
+        db, identity, task.agent_id, vault, signing_key, settings
+    )
+    if (
+        task.config_ref != model_id
+        or task.model_config_id != model_id
+        or not hmac.compare_digest(task.config_digest, fingerprint)
+    ):
+        raise ValueError("Task configuration has changed")
+    return RunRequest(
+        vault.decrypt_task_input(
+            task.input_ciphertext,
+            tenant=task.tenant_id,
+            owner=task.user_id,
+            task=task.id,
+        ),
+        task.session_id,
+        run_id=run.id,
+        config=config,
+        user_id=task.user_id,
+        task_id=task.id,
+    )
+
+
+async def project_action(
+    db,
+    target: RunTarget,
+    action: TaskAction,
+    *,
+    worker_id=None,
+    terminal: RunEvent | None = None,
+    trace_id=None,
+    interrupt_reason: TaskReason | None = None,
+):
+    run = await TaskRepository(db).transition(
+        target, action, worker_id=worker_id, interrupt_reason=interrupt_reason
+    )
+    if run.finished_at is None:
+        return run
+    task = await db.get(Task, run.task_id)
+    first_run_id = (
+        run.id
+        if run.generation == 1
+        else await db.scalar(
+            select(TaskRun.id).where(
+                TaskRun.tenant_id == task.tenant_id,
+                TaskRun.task_id == task.id,
+                TaskRun.generation == 1,
+            )
+        )
+    )
+    payload = terminal.data if terminal is not None else {}
+    success = run.status == RunStatus.SUCCEEDED
+    usage = {
+        name: count
+        for name, count in (public_usage(payload.get("usage")) or {}).items()
+        if count <= 2**63 - 1
+    }
+    if usage.get("total_tokens", 2**64 - 1) < usage.get("input_tokens", 0) + usage.get(
+        "output_tokens", 0
+    ):
+        usage.pop("total_tokens")
+    for name, count in usage.items():
+        setattr(run, name, count)
+    if isinstance(trace_id, str) and re.fullmatch(r"[a-f0-9]{32}", trace_id):
+        run.trace_id = trace_id
+    status = "completed" if success else "failed"
+    error = None if success else public_error_code(payload.get("code") or run.reason)
+    content = payload.get("content") if success else ""
+    result = await db.execute(
+        update(Message)
+        .where(
+            Message.tenant_id == task.tenant_id,
+            Message.session_id == task.session_id,
+            Message.run_id == first_run_id,
+            Message.role == "assistant",
+            Message.status == "streaming",
+        )
+        .values(
+            status=status,
+            content=content if isinstance(content, str) else "",
+            error_code=error,
+            stop_reason=public_stop_reason(payload.get("stop_reason"))
+            if success
+            else error,
+            finished_at=run.finished_at,
+            updated_at=run.finished_at,
+            **usage,
+        )
+    )
+    if result.rowcount != 1:
+        raise TaskConflict("Task message projection is unavailable")
+    await db.execute(
+        update(ChatSession)
+        .where(
+            ChatSession.tenant_id == task.tenant_id, ChatSession.id == task.session_id
+        )
+        .values(last_message_at=run.finished_at, updated_at=run.finished_at)
+    )
+    return run
