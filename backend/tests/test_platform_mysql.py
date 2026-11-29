@@ -445,6 +445,78 @@ def test_skill_publication_and_agent_selection_use_existing_rbac_and_revision(pl
     asyncio.run(scenario())
 
 
+def test_custom_skill_api_respects_role_and_keeps_draft_private(platform):
+    async def scenario():
+        async with platform() as (client, tokens, _factory, _tenant, _users):
+            _, agent, _ = await create_graph(client, tokens["owner"])
+            collection = "/api/v1/skills/custom"
+            path = collection + "/meeting-summary"
+            agent_skills = f"/api/v1/agents/{agent['id']}/skills"
+            content = {
+                "description": "整理纪要",
+                "body": "## 私有草稿\n- 列出行动项",
+                "requires_knowledge_mcp": False,
+            }
+            payload = {
+                "name": "meeting-summary",
+                "expected_revision": 0,
+                "content": content,
+            }
+            for role in ("member", "viewer"):
+                headers = tokens[role]
+                assert (
+                    await client.post(collection, headers=headers, json=payload)
+                ).status_code == 403
+                assert (await client.get(path, headers=headers)).status_code == 403
+                assert (
+                    await client.put(
+                        path,
+                        headers=headers,
+                        json={"expected_revision": 0, "content": content},
+                    )
+                ).status_code == 403
+
+            owner = tokens["owner"]
+            created = await client.post(collection, headers=owner, json=payload)
+            assert created.status_code == 201 and created.json()["revision"] == 1
+            assert (await client.get(path, headers=owner)).json() == {
+                "revision": 1,
+                "content": content,
+            }
+            assert not (await client.get(agent_skills, headers=owner)).json()["skills"]
+            catalog = (await client.get("/api/v1/skills", headers=owner)).json()
+            assert catalog["catalog"][1]["source"] == "workspace"
+            assert "body" not in catalog["catalog"][1]
+
+            duplicate = await client.post(
+                collection, headers=owner, json={**payload, "expected_revision": 1}
+            )
+            assert (
+                duplicate.status_code == 409
+                and duplicate.json()["detail"]["code"] == "skill_conflict"
+            )
+            stale = await client.put(
+                path,
+                headers=owner,
+                json={"expected_revision": 0, "content": content, "publish": True},
+            )
+            assert (
+                stale.status_code == 409
+                and stale.json()["detail"]["code"] == "revision_conflict"
+            )
+            published = await client.put(
+                path,
+                headers=owner,
+                json={"expected_revision": 1, "content": content, "publish": True},
+            )
+            assert published.status_code == 200 and published.json()["revision"] == 2
+            view = (await client.get(agent_skills, headers=owner)).json()["skills"][0]
+            assert view["available"] and view["source"] == "workspace"
+            assert "body" not in view
+
+    asyncio.run(scenario())
+
+
 def test_mcp_management_rbac_revisions_selection_and_safe_projection(platform):
     from app.db.schema import Agent
 
@@ -888,6 +960,9 @@ def test_real_sdk_http_provider_and_native_context_history(
                     },
                 }
             content = "你好 credential-known"
+            if "自定义纪要验收" in user_text:
+                assert "仅输出已确认的会议行动项" in str(payload["messages"])
+                content = "自定义技能已执行"
             if (
                 "浏览器研究任务" in user_text
                 and payload["messages"][-1]["role"] == "tool"
@@ -1113,11 +1188,14 @@ def test_real_sdk_http_provider_and_native_context_history(
                             )
                         ).json()
                         assert (
-                            len(history) == 14 and history[-1]["status"] == "cancelled"
+                            len(history) == 16 and history[-1]["status"] == "cancelled"
                         )
                         assert any(
                             row["error_code"] == row["stop_reason"] == "loop_detected"
                             for row in history
+                        )
+                        assert any(
+                            row["content"] == "自定义技能已执行" for row in history
                         )
                     finally:
                         if process is not None and process.returncode is None:

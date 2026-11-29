@@ -9,6 +9,7 @@ import {
   type SkillCatalog,
 } from "@/api/capabilities";
 import { HttpError } from "@/api/http";
+import CustomSkillEditor from "@/components/CustomSkillEditor.vue";
 
 const emit = defineEmits<{ changed: [] }>();
 const props = defineProps<{ active: boolean }>();
@@ -20,6 +21,7 @@ const loadError = ref("");
 const actionError = ref("");
 const formError = ref("");
 const dialog = ref(false);
+const skillEditor = ref<{ name?: string; revision: number }>();
 const busy = computed(() => loading.value || saving.value);
 const canManage = computed(
   () => !busy.value && !!catalog.value && !loadError.value,
@@ -78,11 +80,19 @@ async function mutate(
     ElMessage.success(success);
     return true;
   } catch (error) {
-    if (error instanceof HttpError && error.status === 409) {
+    if (
+      error instanceof HttpError &&
+      error.status === 409 &&
+      error.code !== "skill_conflict"
+    ) {
       emit("changed");
       await load();
       actionError.value = "工作空间配置已更新，请核对最新配置后重试。";
-    } else if (error instanceof HttpError && error.status === 422) {
+    } else if (
+      error instanceof HttpError &&
+      error.status === 422 &&
+      !error.code
+    ) {
       actionError.value = "配置未通过校验，请检查输入内容和数量限制。";
     } else {
       actionError.value =
@@ -92,6 +102,19 @@ async function mutate(
   } finally {
     saving.value = false;
   }
+}
+
+function openSkillEditor(name?: string) {
+  if (!canManage.value || !catalog.value) return;
+  actionError.value = "";
+  skillEditor.value = { name, revision: catalog.value.revision };
+}
+
+async function skillSaved(published: boolean) {
+  skillEditor.value = undefined;
+  emit("changed");
+  await load();
+  ElMessage.success(published ? "技能已发布。" : "草稿已保存。");
 }
 
 function openRegistration() {
@@ -311,13 +334,22 @@ watch(
       </ul>
     </div>
     <div class="directory-card">
-      <header class="directory-heading"><h2>可信业务技能</h2></header>
+      <header class="directory-heading">
+        <h2>可信业务技能</h2>
+        <el-button
+          type="primary"
+          :icon="Plus"
+          :disabled="!canManage"
+          @click="openSkillEditor()"
+          >新建技能</el-button
+        >
+      </header>
       <p v-if="!catalog?.catalog.length" class="directory-note">
         {{
           loading
             ? "正在加载技能…"
             : catalog
-              ? "仓库中暂无可发布的技能。"
+              ? "暂无可管理的技能。"
               : "技能目录暂不可用。"
         }}
       </p>
@@ -330,33 +362,57 @@ watch(
           <div class="directory-item">
             <div class="directory-title">
               <strong>{{ skill.name }}</strong>
+              <span class="skill-origin">{{
+                skill.source === "workspace" ? "自定义" : "仓库内置"
+              }}</span>
               <el-tag
                 size="small"
                 effect="light"
                 :type="releases.get(skill.name)?.enabled ? 'success' : 'info'"
-                >{{
+              >
+                {{
                   releases.get(skill.name)?.enabled
                     ? "已发布"
                     : releases.has(skill.name)
                       ? "已停用"
-                      : "未发布"
-                }}</el-tag
-              >
+                      : skill.source === "workspace"
+                        ? "草稿"
+                        : "未发布"
+                }}
+              </el-tag>
             </div>
-            <p>{{ skill.description }}</p>
+            <p v-if="skill.description">{{ skill.description }}</p>
             <p>
-              仓库版本 <code>{{ skill.sha256.slice(0, 12) }}</code><template
-                v-if="releases.has(skill.name)"
-              >
+              {{ skill.source === "workspace" ? "草稿版本" : "仓库版本" }}
+              <code>{{ skill.sha256.slice(0, 12) }}</code>
+              <template v-if="releases.has(skill.name)">
                 · 发布版本
                 <code>{{
                   releases.get(skill.name)?.sha256.slice(0, 12)
                 }}</code></template
               >
+              <template
+                v-if="
+                  skill.source === 'workspace' &&
+                  releases.has(skill.name) &&
+                  releases.get(skill.name)?.sha256 !== skill.sha256
+                "
+              >
+                · 有未发布修改</template
+              >
             </p>
           </div>
           <div class="directory-actions">
             <el-button
+              v-if="skill.source === 'workspace'"
+              size="small"
+              :disabled="!canManage"
+              :aria-label="'编辑技能 ' + skill.name"
+              @click="openSkillEditor(skill.name)"
+              >编辑</el-button
+            >
+            <el-button
+              v-else
               size="small"
               type="primary"
               plain
@@ -368,10 +424,9 @@ watch(
                   '技能已发布。',
                 )
               "
-              >{{
-                releases.get(skill.name)?.enabled ? "重新发布" : "发布技能"
-              }}</el-button
             >
+              {{ releases.get(skill.name)?.enabled ? "重新发布" : "发布技能" }}
+            </el-button>
             <el-button
               v-if="releases.get(skill.name)?.enabled"
               size="small"
@@ -390,6 +445,13 @@ watch(
         </li>
       </ul>
     </div>
+    <CustomSkillEditor
+      v-if="skillEditor"
+      :name="skillEditor.name"
+      :revision="skillEditor.revision"
+      @close="skillEditor = undefined"
+      @saved="skillSaved"
+    />
     <el-dialog
       v-model="dialog"
       title="登记 MCP 服务"
@@ -558,6 +620,10 @@ watch(
 }
 .directory-note {
   padding-top: 14px;
+}
+.skill-origin {
+  color: #59647b;
+  font-size: 12px;
 }
 .registration-form {
   display: grid;

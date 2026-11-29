@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.runtime.storage import private_directory, storage_key
 
 MAX_CONFIG_BYTES = 1048576
+MAX_SKILL_BYTES = 16384
 CapabilityName = Annotated[
     str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f*]+$")
 ]
@@ -108,6 +109,20 @@ class SkillRelease(BaseModel):
     enabled: bool = True
 
 
+class CustomSkillContent(BaseModel):
+    model_config = ConfigDict(
+        frozen=True, strict=True, extra="forbid", hide_input_in_errors=True
+    )
+    description: str = Field(default="", max_length=200)
+    body: str = Field(default="", max_length=MAX_SKILL_BYTES)
+    requires_knowledge_mcp: bool = False
+
+    @field_validator("description")
+    @classmethod
+    def strip_description(cls, value):
+        return value.strip()
+
+
 class MCPDocument(BaseModel):
     model_config = ConfigDict(
         frozen=True, strict=True, extra="forbid", hide_input_in_errors=True
@@ -118,6 +133,9 @@ class MCPDocument(BaseModel):
         default_factory=dict, max_length=512
     )
     skills: tuple[SkillRelease, ...] = Field(default=(), max_length=16)
+    custom_skills: dict[SkillName, CustomSkillContent] = Field(
+        default_factory=dict, max_length=16
+    )
     skill_selections: dict[
         str, Annotated[tuple[SkillName, ...], Field(max_length=16)]
     ] = Field(default_factory=dict, max_length=512)
@@ -296,17 +314,12 @@ class MCPManager:
             if current.revision != revision:
                 raise MCPConfigError("revision_conflict")
             changes, result = operation(current)
-            data = (
-                MCPDocument.model_validate(
-                    {
-                        **current.model_dump(),
-                        **changes,
-                        "revision": current.revision + 1,
-                    }
-                )
-                .model_dump_json()
-                .encode()
+            updated = MCPDocument.model_validate(
+                {**current.model_dump(), **changes, "revision": current.revision + 1}
             )
+            data = updated.model_dump_json(
+                exclude=None if updated.custom_skills else {"custom_skills"}
+            ).encode()
             if len(data) > MAX_CONFIG_BYTES:
                 raise MCPConfigError("limit")
             target = self._path(tenant)

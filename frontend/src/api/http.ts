@@ -63,6 +63,15 @@ http.interceptors.response.use(
       durable_tasks_disabled:
         "当前服务未启用持久化任务。本地开发时，请启动专用 Redis，再用 ./start.sh --with-tasks 重启服务。",
       task_submissions_paused: "任务提交与手动重试已暂停。",
+      revision_conflict: "工作空间配置已更新，请刷新后重试。",
+      skill_conflict: "该技能标识已存在或被系统保留，请使用其他标识。",
+      unknown_skill: "该技能不存在或尚未发布。",
+      invalid_skill_name:
+        "技能标识只能含小写字母、数字和单个连字符，且须以字母或数字开头和结尾。",
+      incomplete_skill: "发布前请填写简介与技能正文。",
+      invalid_skill: "技能内容格式无效，请检查后重试。",
+      skill_too_large: "生成的技能文件超过 16 KiB，请缩短正文。",
+      skill_limit: "工作空间的技能数量已达上限。",
     };
     const code = axios.isAxiosError(error)
       ? error.response?.data?.detail?.code

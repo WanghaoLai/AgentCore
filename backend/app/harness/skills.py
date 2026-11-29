@@ -1,12 +1,14 @@
-"""Trusted repository Skill publication; native parsing and contextual loading."""
+"""Managed Skill drafts and release snapshots; native contextual loading."""
 
 import hashlib
+import json
 import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
+from nanobot.agent.skill_metadata import SKILL_NAME
 from nanobot.agent.skills import (
     SkillsLoader,
     parse_skill_metadata,
@@ -14,12 +16,33 @@ from nanobot.agent.skills import (
 )
 from nanobot.runtime_context import RuntimeContextBlock
 
-from app.harness.managers import MCPConfigError, MCPManager, SkillRelease
+from app.harness.managers import (
+    MAX_SKILL_BYTES,
+    MCPConfigError,
+    MCPManager,
+    SkillRelease,
+)
 from app.runtime.storage import private_directory, storage_key
 
 CATALOG = Path(__file__).resolve().parents[2] / "business_skills"
 NAMES = ("business-research",)
-MAX_SKILL_BYTES = 16384
+
+
+def custom_skill_bytes(name, content):
+    name = json.dumps(name)
+    description = json.dumps(content.description, ensure_ascii=False)
+    requires_mcp = json.dumps(content.requires_knowledge_mcp)
+    try:
+        data = (
+            f"---\nname: {name}\ndescription: {description}\nmetadata:\n"
+            f"  agentcore:\n    requires_knowledge_mcp: {requires_mcp}\n---\n\n"
+            f"{content.body}"
+        ).encode()
+    except UnicodeError:
+        raise MCPConfigError("invalid_skill") from None
+    if len(data) > MAX_SKILL_BYTES:
+        raise MCPConfigError("skill_too_large")
+    return data
 
 
 def read_skill(path, name):
@@ -136,7 +159,7 @@ class SkillManager:
             raise MCPConfigError()
         return data
 
-    def catalog(self):
+    def catalog(self, document=None):
         result = []
         # Native source precedence is checked before publishing a reserved name.
         existing = {s["name"] for s in SkillsLoader(CATALOG.parent).list_skills(False)}
@@ -155,28 +178,99 @@ class SkillManager:
                     "native_available": available,
                 }
             )
+        if document is not None:
+            result.extend(
+                {
+                    "name": name,
+                    "sha256": hashlib.sha256(
+                        custom_skill_bytes(name, content)
+                    ).hexdigest(),
+                    "description": content.description,
+                    "source": "workspace",
+                }
+                for name, content in sorted(document.custom_skills.items())
+            )
         return result
 
-    def publish(self, tenant, revision, name, enabled=True):
-        if name not in NAMES:
-            raise MCPConfigError("unknown_skill")
-        self.catalog()
-        data = read_skill(CATALOG / name / "SKILL.md", name)
-        release = SkillRelease(
-            name=name, sha256=hashlib.sha256(data).hexdigest(), enabled=enabled
+    def _release(self, tenant, current, name, data):
+        if len(current.skills) >= 16 and not any(
+            s.name == name for s in current.skills
+        ):
+            raise MCPConfigError("skill_limit")
+        release = SkillRelease(name=name, sha256=hashlib.sha256(data).hexdigest())
+        root = private_directory(
+            self.store.data_dir,
+            "skills",
+            "releases",
+            storage_key([tenant]),
+            release.sha256,
         )
+        write_release(root, name, data)
+        return release
+
+    @staticmethod
+    def _check_custom_name(name):
+        if len(name) > 64 or not SKILL_NAME.fullmatch(name):
+            raise MCPConfigError("invalid_skill_name")
+        if name in NAMES or any(
+            skill["name"] == name
+            for skill in SkillsLoader(CATALOG.parent).list_skills(False)
+        ):
+            raise MCPConfigError("skill_conflict")
+
+    @staticmethod
+    def _publishable_draft(name, content, data):
+        metadata = parse_skill_metadata(data.decode("utf-8"))
+        if not content.description or not content.body.strip():
+            raise MCPConfigError("incomplete_skill")
+        if not metadata or not valid_skill_metadata(metadata, name):
+            raise MCPConfigError("invalid_skill")
+
+    def save_custom(self, tenant, revision, name, content, *, create, publish=False):
+        self._check_custom_name(name)
+        data = custom_skill_bytes(name, content)
+        if publish:
+            self._publishable_draft(name, content, data)
 
         def operation(current):
-            root = self._root(tenant, release.sha256)
-            # Every ancestor is created and checked beneath the trusted data root.
-            private_directory(
-                self.store.data_dir,
-                "skills",
-                "releases",
-                storage_key([tenant]),
-                release.sha256,
-            )
-            write_release(root, name, data)
+            exists = name in current.custom_skills
+            if create and (
+                exists or any(skill.name == name for skill in current.skills)
+            ):
+                raise MCPConfigError("skill_conflict")
+            if not create and not exists:
+                raise MCPConfigError("unknown_skill")
+            if create and len(current.custom_skills) >= 16:
+                raise MCPConfigError("skill_limit")
+            changes = {"custom_skills": {**current.custom_skills, name: content}}
+            if publish:
+                release = self._release(tenant, current, name, data)
+                changes["skills"] = tuple(
+                    s for s in current.skills if s.name != name
+                ) + (release,)
+            return changes, None
+
+        return self.store._change(tenant, revision, operation)[0]
+
+    def publish(self, tenant, revision, name, enabled=True):
+        def operation(current):
+            draft = current.custom_skills.get(name)
+            if not enabled:
+                previous = next((s for s in current.skills if s.name == name), None)
+                if previous is None:
+                    raise MCPConfigError("unknown_skill")
+                release = previous.model_copy(update={"enabled": False})
+            else:
+                if draft is not None:
+                    self._check_custom_name(name)
+                    data = custom_skill_bytes(name, draft)
+                    self._publishable_draft(name, draft, data)
+                elif name in NAMES:
+                    self.catalog()
+                    data = read_skill(CATALOG / name / "SKILL.md", name)
+                else:
+                    raise MCPConfigError("unknown_skill")
+                release = self._release(tenant, current, name, data)
             return {
                 "skills": tuple(s for s in current.skills if s.name != name)
                 + (release,)
@@ -243,7 +337,9 @@ class SkillManager:
                 {
                     **release.model_dump(),
                     "description": loader.get_skill_description(release.name),
-                    "source": "repository",
+                    "source": "workspace"
+                    if release.name in document.custom_skills
+                    else "repository",
                     "available": reason is None,
                     "reason": reason,
                     "invocation": "$" + release.name,

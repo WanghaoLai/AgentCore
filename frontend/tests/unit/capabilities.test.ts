@@ -3,6 +3,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import ElementPlus, { ElMessageBox } from "element-plus";
 import CapabilitiesView from "@/views/CapabilitiesView.vue";
+import CustomSkillEditor from "@/components/CustomSkillEditor.vue";
 import HarnessPanel from "@/components/HarnessPanel.vue";
 import ToolTimeline from "@/components/ToolTimeline.vue";
 import { capabilityApi, type MCPServer } from "@/api/capabilities";
@@ -224,6 +225,48 @@ it("registers an HTTPS service with the named capabilities and a reference only"
     resources: [],
     prompts: [],
   });
+});
+
+it("keeps typed edits visible when another editor changes the skill", async () => {
+  const draft = {
+    description: "纪要",
+    body: "原稿",
+    requires_knowledge_mcp: false,
+  };
+  const read = vi
+    .spyOn(capabilityApi, "customSkill")
+    .mockResolvedValueOnce({ revision: 3, content: draft })
+    .mockResolvedValueOnce({
+      revision: 4,
+      content: { ...draft, body: "他人已保存" },
+    });
+  const save = vi
+    .spyOn(capabilityApi, "saveCustomSkill")
+    .mockRejectedValue(new HttpError("conflict", 409, "revision_conflict"));
+  wrapper = mount(CustomSkillEditor, {
+    props: { name: "meeting-summary", revision: 2 },
+    global: { plugins: [ElementPlus] },
+  });
+  await flushPromises();
+  const body = wrapper.get<HTMLTextAreaElement>("#custom-skill-body");
+  await body.setValue("我的编辑");
+  const button = (title: string) =>
+    wrapper!.findAll("button").find((item) => item.text() === title)!;
+  await button("保存并发布").trigger("click");
+  await flushPromises();
+  expect(save).toHaveBeenCalledExactlyOnceWith(
+    "meeting-summary",
+    3,
+    { ...draft, body: "我的编辑" },
+    true,
+    false,
+  );
+  expect(body.element.value).toBe("我的编辑");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(button("保存并发布").attributes("disabled")).toBeDefined();
+  await button("加载最新草稿").trigger("click");
+  await flushPromises();
+  expect(body.element.value).toBe("他人已保存");
 });
 
 it("renders reported and estimated budgets separately from execution decisions", () => {

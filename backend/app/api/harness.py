@@ -3,13 +3,14 @@
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import Field
 
 from app.api.contracts import Input
 from app.auth import DB, CurrentUser, require_manager
 from app.db.schema import Agent
 from app.harness.managers import (
+    CustomSkillContent,
     MCPConfigError,
     MCPManager,
     MCPServerSpec,
@@ -42,8 +43,19 @@ async def operation(invoke):
             "limit": 422,
             "unknown_skill": 404,
             "skill_conflict": 409,
+            "invalid_skill_name": 422,
+            "incomplete_skill": 422,
+            "invalid_skill": 422,
+            "skill_too_large": 422,
+            "skill_limit": 422,
         }.get(error.code, 503)
-        raise HTTPException(status, "MCP configuration is unavailable") from None
+        detail = (
+            {"code": error.code}
+            if status != 503
+            and error.code not in {"unknown_server", "invalid_reference", "limit"}
+            else "MCP configuration is unavailable"
+        )
+        raise HTTPException(status, detail) from None
     except (OSError, ValueError):
         raise HTTPException(503, "MCP configuration is unavailable") from None
 
@@ -160,6 +172,16 @@ class SkillPublishInput(Input):
     enabled: bool = Field(default=True, strict=True)
 
 
+class CustomSkillInput(Input):
+    expected_revision: int = Field(ge=0, strict=True)
+    content: CustomSkillContent
+    publish: bool = Field(default=False, strict=True)
+
+
+class NewCustomSkillInput(CustomSkillInput):
+    name: SkillName
+
+
 class SkillSelectionInput(Input):
     expected_revision: int = Field(ge=0, strict=True)
     names: list[SkillName] = Field(max_length=16)
@@ -252,12 +274,56 @@ async def skills(request: Request, identity: CurrentUser):
     require_manager(identity)
     store = SkillManager(request.app.state.settings.data_dir)
     document = await operation(lambda: store.store.read(identity.tenant_id))
-    catalog = await operation(store.catalog)
+    catalog = await operation(lambda: store.catalog(document))
     return {
         "revision": document.revision,
         "catalog": catalog,
         "releases": [s.model_dump() for s in document.skills],
     }
+
+
+@router.get("/skills/custom/{name}")
+async def custom_skill(
+    name: SkillName, request: Request, response: Response, identity: CurrentUser
+):
+    require_manager(identity)
+    document = await operation(lambda: manager(request).read(identity.tenant_id))
+    content = document.custom_skills.get(name)
+    if content is None:
+        raise HTTPException(404, {"code": "unknown_skill"})
+    response.headers["Cache-Control"] = "no-store"
+    return {"revision": document.revision, "content": content}
+
+
+async def _save_custom_skill(request, identity, name, payload, *, create):
+    require_manager(identity)
+    revision = await operation(
+        lambda: SkillManager(request.app.state.settings.data_dir).save_custom(
+            identity.tenant_id,
+            payload.expected_revision,
+            name,
+            payload.content,
+            create=create,
+            publish=payload.publish,
+        )
+    )
+    return {"revision": revision, "name": name}
+
+
+@router.post("/skills/custom", status_code=201)
+async def create_custom_skill(
+    payload: NewCustomSkillInput, request: Request, identity: CurrentUser
+):
+    return await _save_custom_skill(
+        request, identity, payload.name, payload, create=True
+    )
+
+
+@router.put("/skills/custom/{name}")
+async def update_custom_skill(
+    name: SkillName, payload: CustomSkillInput, request: Request, identity: CurrentUser
+):
+    return await _save_custom_skill(request, identity, name, payload, create=False)
 
 
 @router.post("/skills/publish")

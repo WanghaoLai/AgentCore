@@ -45,8 +45,18 @@ export interface MCPRegistration {
 }
 export interface SkillCatalog {
   revision: number;
-  catalog: { name: string; sha256: string; description: string }[];
+  catalog: {
+    name: string;
+    sha256: string;
+    description: string;
+    source: "repository" | "workspace";
+  }[];
   releases: { name: string; sha256: string; enabled: boolean }[];
+}
+export interface CustomSkillContent {
+  description: string;
+  body: string;
+  requires_knowledge_mcp: boolean;
 }
 export interface HarnessConfig {
   enabled: boolean;
@@ -74,6 +84,23 @@ export const capabilityApi = {
   },
   async catalog(): Promise<SkillCatalog> {
     return (await http.get("/skills")).data;
+  },
+  async customSkill(
+    name: string,
+  ): Promise<{ revision: number; content: CustomSkillContent }> {
+    return (await http.get(`/skills/custom/${encodeURIComponent(name)}`)).data;
+  },
+  async saveCustomSkill(
+    name: string,
+    revision: number,
+    content: CustomSkillContent,
+    publish: boolean,
+    create: boolean,
+  ) {
+    const payload = { expected_revision: revision, content, publish };
+    return create
+      ? http.post("/skills/custom", { ...payload, name })
+      : http.put(`/skills/custom/${encodeURIComponent(name)}`, payload);
   },
   async select(
     id: string,

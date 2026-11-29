@@ -54,6 +54,25 @@ try {
   await page.getByRole('dialog', {name:'登记 MCP 服务'}).waitFor({state:'hidden'});
   await page.getByRole('button', {name:'发布技能 business-research', exact:true}).click();
   await page.getByText('已发布', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'新建技能', exact:true}).click();
+  const newSkill = page.getByRole('dialog', {name:'新建自定义技能'});
+  await newSkill.getByPlaceholder('meeting-summary').fill('meeting-summary');
+  await newSkill.getByLabel('简介').fill('生成会议纪要。');
+  await newSkill.getByLabel('技能正文').fill('## 行动项\n\n仅输出已确认的会议行动项');
+  await newSkill.getByRole('button', {name:'预览', exact:true}).click();
+  await newSkill.getByRole('heading', {name:'行动项', exact:true}).waitFor();
+  if (process.env.AGENTCORE_BROWSER_SCREENSHOT) {
+    await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-custom-skill.png'),fullPage:true,animations:'disabled'});
+  }
+  await newSkill.getByRole('button', {name:'保存草稿', exact:true}).click();
+  await newSkill.waitFor({state:'hidden'});
+  const customRow = page.getByRole('listitem').filter({has:page.getByRole('button',{name:'编辑技能 meeting-summary',exact:true})});
+  await customRow.getByText('草稿', {exact:true}).waitFor();
+  await customRow.getByRole('button', {name:'编辑技能 meeting-summary', exact:true}).click();
+  const editSkill = page.getByRole('dialog', {name:'编辑自定义技能'});
+  await editSkill.getByRole('button', {name:'保存并发布', exact:true}).click();
+  await editSkill.waitFor({state:'hidden'});
+  await customRow.getByText('已发布', {exact:true}).waitFor();
   await page.getByRole('button', {name:'登记知识服务', exact:true}).click();
   const registration = page.getByRole('dialog', {name:'登记 MCP 服务'});
   await registration.getByLabel('服务名称').fill('待删除的知识服务');
@@ -66,6 +85,7 @@ try {
   const removable = page.getByRole('checkbox', {name:'选择服务 待删除的知识服务', exact:true});
   await removable.check();
   await skill.check();
+  await page.getByRole('checkbox', {name:'选择技能 meeting-summary', exact:true}).check();
   await page.getByRole('button', {name:'保存 Agent 能力', exact:true}).click();
   await page.waitForFunction(() => document.querySelector('.capability-grid')?.textContent.includes('可用 · $business-research'));
   await page.getByRole('tab', {name:'工作空间管理'}).click();
@@ -102,6 +122,7 @@ try {
       return last?.textContent.includes(text) && !document.querySelector('button[aria-label="停止生成"]');
     }, expected);
   }
+  await sendTask('$meeting-summary 自定义纪要验收', '自定义技能已执行');
   await sendTask('$business-research 浏览器研究任务', '研究引用：knowledge://');
   let last = page.locator('.chat-message.assistant').last();
   assert.match(await last.locator('.harness-panel').innerText(), /工具调用 1 \/ 100/);

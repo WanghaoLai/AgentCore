@@ -6,7 +6,12 @@ from copy import deepcopy
 
 import pytest
 from app.harness import HarnessConfig
-from app.harness.managers import MCPConfigError, MCPManager, MCPServerSpec
+from app.harness.managers import (
+    CustomSkillContent,
+    MCPConfigError,
+    MCPManager,
+    MCPServerSpec,
+)
 from app.harness.skills import SkillManager
 from app.runtime import configured
 from app.runtime.types import RunRequest, RuntimeConfig
@@ -162,6 +167,83 @@ def test_run_skill_bytes_stay_frozen_after_repository_update(tmp_path, monkeypat
         new.entries[0][1] != release.sha256
         and new.entries[0][1] == hashlib.sha256(new.entries[0][2]).hexdigest()
     )
+
+
+def test_workspace_drafts_and_published_versions_are_independent(tmp_path):
+    manager = SkillManager(tmp_path)
+    name = "meeting-summary"
+    first = CustomSkillContent(
+        description='会议纪要："决定"与行动项', body="## 初版\n- 提取决定"
+    )
+    revision = manager.save_custom("tenant", 0, name, first, create=True)
+    document = manager.store.read("tenant")
+    assert manager.catalog(document)[1]["source"] == "workspace"
+    assert not document.skills and not manager.store.read("other").custom_skills
+    with pytest.raises(MCPConfigError, match="MCP configuration") as error:
+        manager.select("tenant", "agent", revision, (name,))
+    assert error.value.code == "unknown_skill"
+
+    revision, release = manager.publish("tenant", revision, name)
+    revision = manager.select("tenant", "agent", revision, (name,))
+    snapshot = manager.snapshot("tenant", "agent", manager.store.read("tenant"))
+    assert first.body.encode() in snapshot.entries[0][2]
+    updated = first.model_copy(
+        update={"body": "## 新版\n- 列出行动项", "requires_knowledge_mcp": True}
+    )
+    revision = manager.save_custom("tenant", revision, name, updated, create=False)
+    document = manager.store.read("tenant")
+    assert document.skills == (release,)
+    assert manager.catalog(document)[1]["sha256"] != release.sha256
+    assert manager.view("tenant", "agent", document)[0]["available"]
+    revision, stopped = manager.publish("tenant", revision, name, enabled=False)
+    assert stopped.sha256 == release.sha256 and not stopped.enabled
+    assert manager.store.read("tenant").custom_skills[name] == updated
+
+    revision = manager.save_custom(
+        "tenant", revision, name, updated, create=False, publish=True
+    )
+    document = manager.store.read("tenant")
+    assert document.skills[0].sha256 != release.sha256
+    assert document.skill_selections == {"agent": (name,)}
+    assert manager.view("tenant", "agent", document)[0]["reason"] == "mcp_unavailable"
+    assert first.body.encode() in snapshot.entries[0][2]
+    assert document.revision == revision
+    with pytest.raises(MCPConfigError) as conflict:
+        manager.save_custom("tenant", revision - 1, name, first, create=False)
+    assert conflict.value.code == "revision_conflict"
+    assert manager.store.read("tenant") == document
+
+
+@pytest.mark.parametrize(
+    "name,reason",
+    [
+        (NAME, "skill_conflict"),
+        ("a--b", "invalid_skill_name"),
+        ("a-", "invalid_skill_name"),
+    ],
+)
+def test_custom_skill_rejects_reserved_or_invalid_names(tmp_path, name, reason):
+    manager = SkillManager(tmp_path)
+    with pytest.raises(MCPConfigError) as failure:
+        manager.save_custom("tenant", 0, name, CustomSkillContent(), create=True)
+    assert failure.value.code == reason
+    assert not manager.store.read("tenant").custom_skills
+
+
+def test_custom_skill_checks_publish_completeness_and_generated_utf8_size(tmp_path):
+    manager = SkillManager(tmp_path)
+    incomplete = CustomSkillContent()
+    with pytest.raises(MCPConfigError) as incomplete_failure:
+        manager.save_custom("tenant", 0, "draft", incomplete, create=True, publish=True)
+    assert incomplete_failure.value.code == "incomplete_skill"
+    assert manager.store.read("tenant").revision == 0
+    with pytest.raises(MCPConfigError) as oversized:
+        manager.save_custom(
+            "tenant", 0, "draft", CustomSkillContent(body="文" * 6000), create=True
+        )
+    assert oversized.value.code == "skill_too_large"
+    manager.save_custom("tenant", 0, "draft", incomplete, create=True)
+    assert "draft" in manager.store.read("tenant").custom_skills
 
 
 @pytest.mark.parametrize("streaming", [False, True])
