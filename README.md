@@ -21,5 +21,6 @@ AgentCore 支持模型和 Agent 配置、流式对话、可见会话记录、Har
 - [SSE 协议](docs/streaming.md)
 - [Phase 1.5：Langfuse 配置、隐私边界与执行基线](docs/observability.md)
 - [Phase 2：当前开放范围验收、对照实验与能力边界](docs/phase2-acceptance.md)
+- [Phase 4：权限审批源码审查与设计](docs/phase4-task4.1.md)
 
 参考源码快照记录在 [upstream-versions.json](docs/upstream-versions.json)，可用 `python scripts/verify_upstreams.py` 验证。参考项目许可证与版权声明保留在原目录。
