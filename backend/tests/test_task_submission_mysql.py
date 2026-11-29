@@ -255,4 +255,9 @@ async def test_flag_and_idempotency_header_validation(task_platform, monkeypatch
             "settings",
             platform.settings.model_copy(update={"durable_tasks_enabled": False}),
         )
-        assert (await submit(platform, new_id())).status_code == 404
+        for response in (
+            await submit(platform, new_id()),
+            await platform.client.get("/api/v1/tasks", headers=headers),
+        ):
+            assert response.status_code == 404
+            assert response.json()["detail"]["code"] == "durable_tasks_disabled"

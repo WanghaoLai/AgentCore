@@ -60,6 +60,8 @@ http.interceptors.response.use(
         "服务商或地址已改变，请重新输入对应的 API Key。",
       shared_config_private_key:
         "旧共享配置请保持环境变量凭据，个人 API Key 请新增配置。",
+      durable_tasks_disabled:
+        "当前服务未启用持久化任务。本地开发时，请启动专用 Redis，再用 ./start.sh --with-tasks 重启服务。",
       task_submissions_paused: "任务提交与手动重试已暂停。",
     };
     const code = axios.isAxiosError(error)

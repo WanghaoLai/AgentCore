@@ -37,7 +37,10 @@ class TaskRunInput(Input):
 def task_settings(request):
     settings = getattr(request.app.state, "settings", None)
     if settings is None or not settings.durable_tasks_enabled:
-        raise HTTPException(404, "Durable tasks are disabled")
+        raise HTTPException(
+            404,
+            {"code": "durable_tasks_disabled", "message": "Durable tasks are disabled"},
+        )
     return settings
 
 

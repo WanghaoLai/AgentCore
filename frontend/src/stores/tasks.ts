@@ -77,13 +77,19 @@ export const useTasksStore = defineStore("tasks", () => {
       nextCursor.value = page.next_cursor;
     } catch (error) {
       if (!request.signal.aborted) {
-        if (!append && error instanceof HttpError && error.status === 404)
+        if (
+          error instanceof HttpError &&
+          error.code === "durable_tasks_disabled"
+        ) {
           listUnavailable.value = true;
-        listError.value = taskError(
-          error,
-          "当前服务未启用持久化任务。",
-          "任务列表加载失败，请重试。",
-        );
+          listError.value = error.message;
+        } else {
+          listError.value = taskError(
+            error,
+            "任务列表接口不可用，请检查 API 服务。",
+            "任务列表加载失败，请重试。",
+          );
+        }
       }
     } finally {
       if (!request.signal.aborted) listLoading.value = false;

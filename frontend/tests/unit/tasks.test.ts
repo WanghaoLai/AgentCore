@@ -1,3 +1,4 @@
+import { AxiosError } from "axios";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, expect, it, vi } from "vitest";
 import {
@@ -6,7 +7,7 @@ import {
   listTasks,
   subscribeTaskEvents,
 } from "@/api/tasks";
-import { HttpError } from "@/api/http";
+import { http, HttpError } from "@/api/http";
 import { sessionApi } from "@/api";
 import { useTasksStore } from "@/stores/tasks";
 import { TaskEventStreamError, type TaskEvent } from "@/task-events.js";
@@ -119,15 +120,39 @@ it("keeps the newest list request and uses its cursor for pagination", async () 
   ]);
 });
 
-it("reports a disabled task service and clears that state after a successful refresh", async () => {
+it("shows startup instructions for explicitly disabled tasks and clears them on refresh", async () => {
   const store = useTasksStore();
   vi.mocked(listTasks)
-    .mockRejectedValueOnce(new HttpError("unavailable", 404))
+    .mockImplementationOnce(async () => {
+      const response = await http.get("/tasks", {
+        adapter: async (config) => {
+          throw new AxiosError("Not found", undefined, config, undefined, {
+            config,
+            data: { detail: { code: "durable_tasks_disabled" } },
+            headers: {},
+            status: 404,
+            statusText: "Not Found",
+          });
+        },
+      });
+      return response.data;
+    })
     .mockResolvedValueOnce({ items: [], next_cursor: null });
   await store.loadList();
   expect(store.listUnavailable).toBe(true);
+  expect(store.listError).toContain("Redis");
+  expect(store.listError).toContain("./start.sh --with-tasks");
   await store.loadList();
   expect(store.listUnavailable).toBe(false);
+  expect(store.listError).toBe("");
+});
+
+it("distinguishes a missing list endpoint from an explicitly disabled task service", async () => {
+  const store = useTasksStore();
+  vi.mocked(listTasks).mockRejectedValueOnce(new HttpError("unavailable", 404));
+  await store.loadList();
+  expect(store.listUnavailable).toBe(false);
+  expect(store.listError).toBe("任务列表接口不可用，请检查 API 服务。");
 });
 
 it("keeps the task list readable during an admission pause", async () => {
