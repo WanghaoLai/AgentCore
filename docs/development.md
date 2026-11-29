@@ -84,7 +84,7 @@ bash -n start.sh stop.sh start.command stop.command
 
 ## Harness 配置与阶段复验
 
-Phase 2 的当前根运行、只读知识 MCP 和业务 Skill 按 [阶段验收说明](phase2-acceptance.md) 配置与复验。持久 HARNESS 默认关闭；管理员修改服务端 `.env` 后重启生效，前端只能查看服务端生效状态。MCP/Skill 由有权限的角色在“能力与技能”页面登记、发布和选择，下一 run 冻结配置；页面选择不能覆盖预算或授权真实子 Agent。
+`HARNESS.enabled` 默认关闭可选循环检测和上下文调优。工具准入、拒绝清单、调用上限、截止时间及清理隔离在两种配置下均生效。服务端配置修改后重启。MCP/Skill 由有权限的角色在“能力与技能”登记、发布和选择，下次运行按授权装配。升级前若曾通过 `enabled=false` 一并停用所选能力，请在能力目录解除选择或停用相应服务与 Skill。 [Phase 4.2 验收](phase4/Phase_4_2_Unified_Security_Governance.md)
 
 Task 2.12 的验收迁移头为 `0005_loop_stop_reason`，当前项目使用 `0006_durable_tasks`。运行清理超时后，Worker 按所有权隔离并拒绝新准入。旧聊天中断沿会话恢复流程处理，持久任务由 Relay 按 MySQL 租约、Checkpoint 和工具凭据处理。
 

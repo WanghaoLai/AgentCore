@@ -52,6 +52,7 @@ def test_configured_runtime_setup_failure_has_a_valid_sanitized_protocol(
         request = RunRequest(
             "hi",
             "session",
+            user_id="owner",
             config=RuntimeConfig(
                 "tenant",
                 "agent",
@@ -61,7 +62,10 @@ def test_configured_runtime_setup_failure_has_a_valid_sanitized_protocol(
             ),
         )
         events = [event async for event in runtime.stream(request)]
-        assert [event.type for event in events] == ["run.started", "run.failed"]
+        assert [event.type for event in events if event.type != "budget.updated"] == [
+            "run.started",
+            "run.failed",
+        ]
         assert events[-1].data == {
             "code": "agent_execution_failed",
             "message": "Agent execution failed",
@@ -74,7 +78,7 @@ def test_configured_runtime_setup_failure_has_a_valid_sanitized_protocol(
 def test_reference_sources_match_the_recorded_snapshots():
     root = Path(__file__).resolve().parents[2]
     subprocess.run(
-        [sys.executable, str(root / "scripts/verify_upstreams.py")],
+        [sys.executable, str(root / "scripts/verify_upstreams.py"), "--check-install"],
         cwd=root,
         check=True,
         capture_output=True,

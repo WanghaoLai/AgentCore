@@ -278,11 +278,12 @@ def test_missing_native_target_cannot_use_tool_fallback_routing():
 
 
 @pytest.mark.parametrize("failure", ["binding", "stopped", "policy-error"])
+@pytest.mark.parametrize("enabled", [False, True])
 def test_required_policy_failure_aborts_without_side_effect_or_private_error(
-    monkeypatch, failure
+    monkeypatch, failure, enabled
 ):
     async def scenario():
-        with admitted() as (_, run, governance):
+        with admitted(policy=HarnessConfig(enabled=enabled)) as (_, run, governance):
             registry = governance.registry()
             tool = Probe()
             registry.register(tool)
@@ -532,14 +533,18 @@ def test_native_child_registry_factory_is_governed_and_spawn_allocates_nothing(
             )
             try:
                 manager = bot._loop.subagents
+                delivered = []
+
+                async def send(message):
+                    delivered.append(message)
+
                 with run.activate(run.context.child()):
                     child_tools = manager._build_tools()
-                    child = Probe()
-                    child_tools.register(child)
+                    child_tools.register(MessageTool(send_callback=send))
                     assert (
-                        await child_tools.execute("message", {})
+                        await child_tools.execute("message", {"content": PRIVATE})
                     ).error_code == "policy_denied"
-                    assert child.calls == 0
+                    assert not delivered
                 before = file_state(tmp_path)
                 with pytest.raises(GovernanceUnavailable, match="creation"):
                     await getattr(manager, method)(
@@ -602,8 +607,9 @@ def test_native_router_keeps_unknown_slash_paths_as_chat(text):
         assert run.snapshot().state == RunState.RUNNING
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 def test_configured_runtime_commands_close_resources_and_release_lock(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, enabled
 ):
     from nanobot.providers import factory
     from nanobot.providers.base import LLMProvider, LLMResponse
@@ -634,7 +640,7 @@ def test_configured_runtime_commands_close_resources_and_release_lock(
 
         monkeypatch.setattr(factory, "make_provider", make)
         runtime = ConfiguredNanobotRuntime(
-            tmp_path, harness=HarnessConfig(enabled=True)
+            tmp_path, harness=HarnessConfig(enabled=enabled)
         )
         config = RuntimeConfig(
             "tenant",
@@ -644,7 +650,9 @@ def test_configured_runtime_commands_close_resources_and_release_lock(
             api_key=SecretStr("synthetic"),
         )
         for streaming in (False, True):
-            request = RunRequest("/DREAM@bot", "session", config=config)
+            request = RunRequest(
+                "/DREAM@bot", "session", config=config, user_id="owner"
+            )
             if streaming:
                 events = [event async for event in runtime.stream(request)]
                 assert [
@@ -659,7 +667,7 @@ def test_configured_runtime_commands_close_resources_and_release_lock(
                     await runtime.run(request)
             assert providers[-1].closed and providers[-1].calls == 0
             assert not runtime._lock.locked()
-        normal = RunRequest("/tmp/a.py", "session", config=config)
+        normal = RunRequest("/tmp/a.py", "session", config=config, user_id="owner")
         assert (await runtime.run(normal)).content == "safe-answer"
         assert providers[-1].closed and providers[-1].calls == 1
 

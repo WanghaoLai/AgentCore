@@ -30,7 +30,7 @@ class HistoryMessage:
     content: str = field(repr=False)
 
 
-@dataclass
+@dataclass(frozen=True)
 class RunRequest:
     message: str
     session_id: str

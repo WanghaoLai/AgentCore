@@ -324,7 +324,7 @@ def test_real_stdio_only_selected_capability_is_visible(tmp_path, kind):
 
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
-    "mode", ["success", "budget", "loop", "failure_loop", "disabled"]
+    "mode", ["success", "budget", "loop", "failure_loop", "optimizations_off"]
 )
 def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
     tmp_path, monkeypatch, streaming, mode
@@ -340,21 +340,14 @@ def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
             name="source", transport="knowledge", tools=["get_document"]
         ),
     )
-    created, executions, traces, spans, connections = [], [], [], [], []
+    created, executions, traces, spans = [], [], [], []
     original = MCPToolWrapper.execute
-    original_connect = MCPProvider.connect
 
     async def execute(self, **params):
         executions.append(self.mcp_identity)
         return await original(self, **params)
 
     monkeypatch.setattr(MCPToolWrapper, "execute", execute)
-
-    async def connect(self):
-        connections.append(True)
-        return await original_connect(self)
-
-    monkeypatch.setattr(MCPProvider, "connect", connect)
 
     class Provider(LLMProvider):
         def __init__(self):
@@ -373,14 +366,8 @@ def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
                 for t in kwargs.get("tools", [])
                 if t["function"]["name"].startswith("mcp_")
             ]
-            if mode == "disabled":
-                assert mcp == []
-                return LLMResponse(
-                    content="no-mcp",
-                    usage=LLMUsage.reported(input_tokens=10, output_tokens=2),
-                )
             assert mcp == ["mcp_" + server.id + "_get_document"]
-            if mode == "success" and len(self.requests) == 2:
+            if mode in {"success", "optimizations_off"} and len(self.requests) == 2:
                 assert "knowledge://" in str(kwargs["messages"][-1]["content"])
                 return LLMResponse(
                     content="cited: knowledge://"
@@ -451,7 +438,7 @@ def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
             tmp_path,
             observability=observation,
             harness=HarnessConfig(
-                enabled=mode != "disabled",
+                enabled=mode != "optimizations_off",
                 max_tool_calls=1 if mode == "budget" else 100,
             ),
         )
@@ -487,32 +474,29 @@ def test_real_sdk_business_mcp_uses_governance_limits_and_closes(
         assert len(spans) == len(executions) and all(span.ends == 1 for span in spans)
         assert traces[-1].finished and not traces[-1].tools
         assert traces[-1].span.ends == 1
-        if mode == "disabled":
-            assert executions == [] and connections == []
-        else:
-            status = created[-1].run.snapshot()
-            assert status.budget.tool_calls == len(executions)
+        status = created[-1].run.snapshot()
+        assert status.budget.tool_calls == len(executions)
+        assert (
+            len(executions) == 1
+            if mode in {"success", "optimizations_off", "budget"}
+            else 5 <= len(executions) <= 8
+        )
+        assert status.mcp.connected == 1
+        assert status.loops.pending_calls == 0
+        assert traces[-1].mcp == {
+            "mcp_configured": 1,
+            "mcp_connected": 1,
+            "mcp_failed": 0,
+        }
+        if mode == "failure_loop":
+            assert all(span.metadata["status"] == "failed" for span in spans)
+        if mode in {"budget", "loop", "failure_loop"}:
             assert (
-                len(executions) == 1
-                if mode in {"success", "budget"}
-                else 5 <= len(executions) <= 8
+                traces[-1].tool_blocks[
+                    "tool_blocked_" + ("budget" if mode == "budget" else "loop")
+                ]
+                >= 1
             )
-            assert status.mcp.connected == 1
-            assert status.loops.pending_calls == 0
-            assert traces[-1].mcp == {
-                "mcp_configured": 1,
-                "mcp_connected": 1,
-                "mcp_failed": 0,
-            }
-            if mode == "failure_loop":
-                assert all(span.metadata["status"] == "failed" for span in spans)
-            if mode in {"budget", "loop", "failure_loop"}:
-                assert (
-                    traces[-1].tool_blocks[
-                        "tool_blocked_" + ("budget" if mode == "budget" else "loop")
-                    ]
-                    >= 1
-                )
 
     asyncio.run(scenario())
 
@@ -900,6 +884,7 @@ def test_selected_mcp_native_command_never_starts_a_transport(
         request = RunRequest(
             "/DREAM@bot",
             "session",
+            user_id="owner",
             config=RuntimeConfig(
                 "tenant", "agent", "custom", "model", api_key=SecretStr("synthetic")
             ),

@@ -69,7 +69,8 @@ def test_configuration_is_strict_frozen_and_loaded_only_from_server_settings(
 def test_context_copies_identity_without_credentials_or_request_payloads():
     incoming = request()
     context = RunContext.from_request(incoming, HarnessConfig(enabled=True))
-    incoming.user_id = "changed"
+    with pytest.raises(FrozenInstanceError):
+        incoming.user_id = "changed"
     assert context.user_id == "user-one"
     assert context.tenant_id == "tenant-one" and context.agent_id == "agent-one"
     assert "private" not in repr(context) + str(asdict(context))
@@ -364,21 +365,15 @@ def test_runtime_context_lifetime_and_public_contract(
         assert current_run_context() is None and current_run_controller() is None
         assert runtime_factory.bots[0].closed and not runtime._lock.locked()
         assert "private" not in wire and "tenant-one" not in wire
-        if enabled:
-            assert len(runtime_factory.runs) == 1
-            run = runtime_factory.runs[0]
-            assert run.snapshot().outcome.state == RunState.COMPLETED
-            assert run.snapshot().outcome.native_stop_reason == "stop"
-            assert all(
-                ctx is run.context and owned is run
-                for _, ctx, owned in runtime_factory.observed
-            )
-        else:
-            assert not runtime_factory.runs
-            assert all(
-                ctx is None and owned is None
-                for _, ctx, owned in runtime_factory.observed
-            )
+        assert len(runtime_factory.runs) == 1
+        run = runtime_factory.runs[0]
+        assert run.context.policy.loop_detection is enabled
+        assert run.snapshot().outcome.state == RunState.COMPLETED
+        assert run.snapshot().outcome.native_stop_reason == "stop"
+        assert all(
+            ctx is run.context and owned is run
+            for _, ctx, owned in runtime_factory.observed
+        )
 
     asyncio.run(scenario())
 
@@ -722,7 +717,7 @@ def test_partial_real_sdk_assembly_closes_the_last_successful_owner(stage):
 async def scenario():
     with tempfile.TemporaryDirectory(prefix="agentcore-partial-sdk-") as tmp:
         runtime = ConfiguredNanobotRuntime(Path(tmp), harness=HarnessConfig(enabled=True))
-        incoming = RunRequest("never-call-a-model", "session", config=RuntimeConfig(
+        incoming = RunRequest("never-call-a-model", "session", user_id="owner", config=RuntimeConfig(
             "tenant", "agent", "custom", "audit-model", api_key=SecretStr("synthetic-key"),
         ))
         if stage == "loop":
@@ -756,6 +751,88 @@ def test_adapter_rejects_a_mismatched_request_before_invoking_sdk(runtime_factor
         assert runtime_factory.bots[0].calls == 0
         assert runtime_factory.runs[0].snapshot().outcome.state == RunState.FAILED
         assert current_run_context() is None and not runtime._lock.locked()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["sync", "stream"])
+@pytest.mark.parametrize("invalid", ["owner", "generation", "worker", "knowledge"])
+def test_configured_runtime_requires_trusted_execution_before_assembly(
+    runtime_factory, mode, invalid
+):
+    async def scenario():
+        runtime = runtime_factory.make(enabled=False)
+        incoming = request()
+        match invalid:
+            case "owner":
+                incoming = replace(incoming, user_id=None)
+            case "generation":
+                incoming = replace(incoming, task_generation=1)
+            case "worker":
+                incoming = replace(incoming, task_id="task", task_generation=2)
+            case "knowledge":
+                from app.tasks.knowledge import TaskKnowledge
+
+                async def unexpected(*args, **kwargs):
+                    pytest.fail("Foreign snapshot must never admit external work")
+
+                incoming = replace(
+                    incoming,
+                    task_id="task",
+                    task_generation=2,
+                    model_admission=unexpected,
+                    tool_execution=unexpected,
+                    task_knowledge=TaskKnowledge.load(
+                        runtime.data_dir, incoming.config.tenant_id, "other-agent"
+                    ),
+                )
+        if mode == "sync":
+            with pytest.raises(RuntimeError, match="governance is unavailable"):
+                await runtime.run(incoming)
+        else:
+            events = [event async for event in runtime.stream(incoming)]
+            assert [
+                event.type for event in events if event.type != "budget.updated"
+            ] == ["run.started", "run.failed"]
+            assert events[-1].data["code"] == "agent_execution_failed"
+        assert not runtime_factory.bots
+        assert not runtime._lock.locked()
+
+    asyncio.run(scenario())
+
+
+def test_context_binds_task_generation_and_rejects_foreign_scope():
+    incoming = replace(request(), task_id="task", task_generation=2)
+    context = RunContext.from_request(incoming, HarnessConfig())
+    assert (context.task_id, context.task_generation) == ("task", 2)
+    assert context.matches(incoming)
+    assert not context.matches(replace(incoming, task_generation=1))
+    with (
+        pytest.raises(ValueError, match="Scope does not belong"),
+        RunController(context).activate(replace(context, task_generation=1)),
+    ):
+        pytest.fail("stale task generation was activated")
+
+
+def test_resource_release_failure_keeps_runtime_quarantined(
+    runtime_factory, monkeypatch
+):
+    from app.harness.resources import RunResources, WorkerUnavailable
+
+    def release(_):
+        raise RuntimeError("fixture resource still owned")
+
+    async def scenario():
+        monkeypatch.setattr(RunResources, "release", release)
+        runtime = runtime_factory.make(enabled=False)
+        with pytest.raises(RuntimeError, match="fixture resource still owned"):
+            await runtime.run(request())
+        assert runtime_factory.bots[0].closed
+        assert runtime.quarantined
+        assert runtime_factory.runs[0].finish().reason == StopReason.CLEANUP_FAILED
+        with pytest.raises(WorkerUnavailable):
+            await runtime.run(request("other"))
+        assert len(runtime_factory.bots) == 1
 
     asyncio.run(scenario())
 

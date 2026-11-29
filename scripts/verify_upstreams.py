@@ -4,7 +4,10 @@ import argparse
 import hashlib
 import json
 import subprocess
+from inspect import signature
 from pathlib import Path
+
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "docs/upstream-versions.json"
@@ -34,10 +37,40 @@ def snapshots():
     return result
 
 
+def check_sdk_install():
+    import nanobot
+    from nanobot.agent.loop import AgentLoop
+    from nanobot.agent.tools.mcp import MCPToolWrapper
+    from nanobot.agent.tools.registry import ToolRegistry
+    from nanobot.providers.base import LLMProvider
+
+    checkout = ROOT / "references/nanobot"
+    with (checkout / "pyproject.toml").open("rb") as stream:
+        version = tomllib.load(stream)["project"]["version"]
+    if (
+        Path(nanobot.__file__).resolve() != checkout / "nanobot/__init__.py"
+        or nanobot.__version__ != version
+    ):
+        raise SystemExit("Install the pinned nanobot checkout from references/nanobot")
+    if not (
+        {"execution_interceptor", "registration_filter"}
+        <= signature(ToolRegistry).parameters.keys()
+        and {"subagent_registry_factory", "subagent_before_spawn"}
+        <= signature(AgentLoop).parameters.keys()
+        and callable(getattr(ToolRegistry, "execute_prepared", None))
+        and callable(getattr(LLMProvider, "set_llm_call_interceptor", None))
+        and isinstance(getattr(MCPToolWrapper, "mcp_identity", None), property)
+    ):
+        raise SystemExit("Pinned nanobot admission interfaces are unavailable")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--check-install", action="store_true")
     args = parser.parse_args()
+    if args.check_install:
+        check_sdk_install()
     current = snapshots()
     if args.write:
         MANIFEST.write_text(json.dumps(current, indent=2) + "\n")

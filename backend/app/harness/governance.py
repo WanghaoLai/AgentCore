@@ -56,7 +56,6 @@ class ToolGovernance:
         *,
         tool_observer=None,
         mcp_grants=frozenset(),
-        durable=False,
         model_admission=None,
         durable_capabilities=None,
         tool_execution=None,
@@ -64,7 +63,7 @@ class ToolGovernance:
         self.controller = controller
         self._tool_observer = tool_observer
         self._mcp_grants = frozenset(mcp_grants)
-        self._durable = durable
+        self._durable = controller.context.task_id is not None
         self._model_admission = model_admission
         self._durable_capabilities = durable_capabilities or {}
         self._tool_execution = tool_execution
@@ -201,15 +200,16 @@ class ToolGovernance:
     def _allowed(self, tool, params) -> bool:
         context = self._require_run()
         identity = self._mcp_identity(tool)
-        if tool.name in context.policy.denied_tools or (
-            self._durable and not self._allows_durable(identity)
+        if (
+            context.parent_scope_id is not None
+            or tool.name in context.policy.denied_tools
+            or (self._durable and not self._allows_durable(identity))
         ):
             return False
         if identity is not None:
             native = current_request_context()
             return bool(
-                context.parent_scope_id is None
-                and identity[3]
+                identity[3]
                 and identity[:3] in self._mcp_grants
                 and native is not None
                 and native.session_key == f"agentcore:{context.session_id}"

@@ -200,6 +200,7 @@ class ServerEnabledInput(Input):
 async def harness_config(request: Request, identity: CurrentUser):
     policy = request.app.state.settings.harness
     return {
+        # Keep the response key for compatible clients. It reports optional tuning.
         "enabled": policy.enabled,
         "child_agents_enabled": False,
         "limits": policy.model_dump(

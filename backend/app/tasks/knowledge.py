@@ -3,8 +3,10 @@
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 
 from app.harness.managers import MCPConfigError, MCPManager, MCPSnapshot
 
@@ -16,8 +18,9 @@ CONTRACT_VERSION = b"agentcore-bundled-knowledge-v1"
 @dataclass(frozen=True, slots=True)
 class TaskKnowledge:
     snapshot: MCPSnapshot
+    agent_id: str
     catalogs: tuple[tuple[str, bytes], ...] = field(repr=False)
-    capabilities: dict[tuple[str, str, str], tuple[str, str]]
+    capabilities: Mapping[tuple[str, str, str], tuple[str, str]]
 
     @classmethod
     def load(cls, data_dir, tenant_id, agent_id):
@@ -62,8 +65,9 @@ class TaskKnowledge:
                 )
         return cls(
             MCPSnapshot(tenant_id, current.revision, tuple(servers), data_dir),
+            agent_id,
             tuple(catalogs),
-            capabilities,
+            MappingProxyType(capabilities),
         )
 
     def materialize(self, root):

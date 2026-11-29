@@ -49,14 +49,8 @@ class NanobotRuntimeAdapter:
         if self.controller is None:
             return
         context = self.controller.context
-        if (
-            context.run_id != request.run_id
-            or context.session_id != request.session_id
-            or context.user_id != request.user_id
-            or context.tenant_id
-            != (request.config.tenant_id if request.config else None)
-            or context.agent_id != (request.config.agent_id if request.config else None)
-            or self.controller.snapshot().state != RunState.RUNNING
+        if not context.matches(request) or (
+            self.controller.snapshot().state != RunState.RUNNING
         ):
             raise RuntimeError(
                 "Adapter execution context does not match the active run"
@@ -88,7 +82,9 @@ class NanobotRuntimeAdapter:
         return {"hooks": hooks} if hooks else {}
 
     def _check_input(self, request):
-        if self.controller is not None and self.governance is None:
+        if (self.controller is not None or self.governance is not None) and (
+            self.governance is None or self.governance.controller is not self.controller
+        ):
             from app.harness.governance import GovernanceUnavailable
 
             self._record_stop(StopReason.SETUP_FAILED)

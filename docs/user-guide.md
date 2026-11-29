@@ -91,7 +91,7 @@
 
 ## 5. 让 Agent 使用知识服务和 Skill
 
-可以把 **MCP 知识服务** 理解为 Agent 可以调用的检索和阅读工具，把 **Skill** 理解为完成某类工作的指引。使用它们前，**能力与技能** 页面应显示「执行治理已启用」。治理开关及预算由管理员在服务端配置。
+**MCP 知识服务**提供 Agent 可调用的检索和文档阅读工具，**Skill** 提供处理指引。**能力与技能** 页面显示执行优化状态。工具准入和运行限额始终生效，已选能力按授权装配。
 
 1. **管理员**打开 **能力与技能 → 工作空间管理**，点 **登记知识服务**，选择内置只读知识或 HTTPS MCP。内置目录默认提供公开演示文档。使用研究指引时，在同一页找到 `business-research` 并点 **发布技能**。
 2. **有权维护该 Agent 的人**打开 **Agent 配置**，选择目标 Agent，勾选「业务知识服务」及 `business-research`，点击 **保存 Agent 能力**。变更在下一次运行生效。
@@ -170,7 +170,7 @@ PYTHONPATH=backend .venv/bin/python -m app.bootstrap --email owner@example.com
 
 看到「启动完成」后，打开 [前端](http://127.0.0.1:5173/app/) 或 [API 文档](http://127.0.0.1:8000/docs)。在终端按 `Ctrl+C`，或另开终端运行 `./stop.sh`。macOS 也可双击 `start.command` 和 `stop.command`。
 
-仓库默认关闭持久任务（`DURABLE_TASKS_ENABLED=false`）。需要后台任务时，在 `.env` 设置 `DURABLE_TASKS_ENABLED=true`，并配置专用 Redis。首次设置后，用 `./start.sh` 启动前端、API、Relay 和 Worker。使用项目的 Unix 套接字时，启动器会按需启动 Redis。若还要使用受管知识服务和 Skill，将 `.env` 中的 `HARNESS` 设为 `HARNESS='{"enabled":true}'`，并重启服务。 [本地 Redis 配置](development.md#持久化任务进程)
+仓库默认关闭持久任务（`DURABLE_TASKS_ENABLED=false`）。需要后台任务时，在 `.env` 设置 `DURABLE_TASKS_ENABLED=true`，并配置专用 Redis。首次设置后，用 `./start.sh` 启动前端、API、Relay 和 Worker。使用项目的 Unix 套接字时，启动器会按需启动 Redis。管理员可通过 `HARNESS='{"enabled":true}'` 启用循环检测与上下文调优。 [本地 Redis 配置](development.md#持久化任务进程)
 
 启动器默认只监听本机。如果端口被占用，可运行 `./start.sh --backend-port 8001 --frontend-port 5174`，再用终端打印的地址访问。数据库迁移由管理员执行。
 

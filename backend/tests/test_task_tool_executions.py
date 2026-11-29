@@ -10,13 +10,18 @@ from datetime import timedelta
 import pytest
 from app.auth import Identity
 from app.db.task_schema import Task, TaskCheckpoint, ToolExecution
+from app.harness import HarnessConfig, current_run_context
 from app.harness.managers import MCPManager, MCPServerSpec
+from app.main import app
+from app.runtime.configured import ConfiguredNanobotRuntime
 from app.tasks.repository import TaskRepository
 from app.tasks.service import _agent_config, project_action
 from app.tasks.state import TaskAction, TaskConflict
 from app.tasks.tool_executions import OperationIdentity, ToolLedger
 from mcp import ClientSession
+from nanobot.agent.tools.message import MessageTool
 from nanobot.agent.tools.registry import ToolExecutionAborted
+from nanobot.agent.tools.subagent import SubagentTool
 from nanobot.providers import factory
 from nanobot.providers.base import LLMProvider, LLMResponse, LLMUsage, ToolCallRequest
 from sqlalchemy import select, update
@@ -447,11 +452,114 @@ async def test_real_bundled_knowledge_mcp_with_native_reconnect(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("catalog_changed", [False, True])
-async def test_explicit_retry_requires_pinned_catalog_and_authorization(
-    task_platform, monkeypatch, catalog_changed
+@pytest.mark.parametrize("entry", ["json", "sse", "task"])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_platform_entries_share_execution_admission(
+    task_platform, monkeypatch, entry, enabled
 ):
-    async with task_platform() as platform:
+    side_effects, contexts = [], []
+
+    async def record_effect(self, **params):
+        side_effects.append(type(self).__name__)
+        return "fixture should never run"
+
+    class Provider(LLMProvider):
+        def __init__(self):
+            super().__init__(provider_name="custom")
+            self.calls = 0
+
+        def get_default_model(self):
+            return "task-fixture"
+
+        async def chat(self, messages, tools=None, **kwargs):
+            self.calls += 1
+            contexts.append(current_run_context())
+            if entry == "task":
+                assert not tools
+            if self.calls == 1:
+                return LLMResponse(
+                    content=None,
+                    finish_reason="tool_calls",
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="fixture-message",
+                            name="message",
+                            arguments={"content": ARGS["value"], "chat_id": "other"},
+                        ),
+                        ToolCallRequest(
+                            id="fixture-child",
+                            name="subagent",
+                            arguments={"action": "create", "task": ARGS["value"]},
+                        ),
+                    ],
+                )
+            refusals = [m["content"] for m in messages if m["role"] == "tool"]
+            assert len(refusals) == 2
+            if entry != "task":
+                assert all("Tool is not available for this run" in r for r in refusals)
+            return LLMResponse(content="safe reply")
+
+    monkeypatch.setattr(MessageTool, "execute", record_effect)
+    monkeypatch.setattr(SubagentTool, "execute", record_effect)
+    monkeypatch.setattr(factory, "make_provider", lambda settings: Provider())
+    async with task_platform(harness=HarnessConfig(enabled=enabled)) as platform:
+        runtime = ConfiguredNanobotRuntime(
+            platform.settings.data_dir, harness=platform.settings.harness
+        )
+        monkeypatch.setitem(app.state._state, "runtime", runtime)
+        if entry == "task":
+            message, run_id = await incoming(platform)
+            await executor_for(platform, runtime).execute(message)
+            detail = await task_status(platform, str(message.task_id))
+            assert detail["status"] == "succeeded"
+            assert not await receipts(platform, message)
+            assert all(
+                (ctx.task_id, ctx.task_generation, ctx.run_id)
+                == (str(message.task_id), message.generation, run_id)
+                for ctx in contexts
+            )
+        else:
+            response = await platform.client.post(
+                "/api/v1/chat/stream" if entry == "sse" else "/api/v1/chat",
+                headers=platform.headers["owner"],
+                json={"agent_id": platform.graph["agent_id"], "message": "fixture"},
+            )
+            assert response.status_code == 200 and "safe reply" in response.text
+            assert ARGS["value"] not in response.text
+            if entry == "sse":
+                events = [
+                    json.loads(line.removeprefix("data: "))
+                    for line in response.text.splitlines()
+                    if line.startswith("data: ")
+                ]
+                assert (
+                    sum(
+                        event["type"] == "harness.decision"
+                        and event["data"]["phase"] == "blocked"
+                        and event["data"]["reason"] == "policy"
+                        for event in events
+                    )
+                    == 2
+                )
+            assert all(
+                ctx.task_id is None and ctx.task_generation is None for ctx in contexts
+            )
+        assert not side_effects and len(contexts) == 2
+        assert contexts[0] is contexts[1]
+        assert (contexts[0].tenant_id, contexts[0].user_id, contexts[0].agent_id) == (
+            platform.graph["tenant_id"],
+            platform.graph["user_id"],
+            platform.graph["agent_id"],
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("catalog_changed", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_explicit_retry_requires_pinned_catalog_and_authorization(
+    task_platform, monkeypatch, catalog_changed, enabled
+):
+    async with task_platform(harness=HarnessConfig(enabled=enabled)) as platform:
         source = configure_knowledge(platform)
         reached = asyncio.Event()
 
@@ -471,6 +579,9 @@ async def test_explicit_retry_requires_pinned_catalog_and_authorization(
             "status"
         ] == "needs_review"
         assert (await retry(platform, message, run_id, role="peer")).status_code == 404
+        assert (
+            await retry(platform, message, run_id, role="stranger")
+        ).status_code == 404
         assert (
             await retry(platform, message, run_id, role="viewer")
         ).status_code == 403

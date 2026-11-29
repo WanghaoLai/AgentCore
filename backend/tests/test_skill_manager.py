@@ -247,9 +247,10 @@ def test_custom_skill_checks_publish_completeness_and_generated_utf8_size(tmp_pa
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("mode", ["research", "disabled", "not_invoked", "injection"])
 def test_real_sdk_managed_skill_and_business_mcp_cannot_expand_permissions(
-    tmp_path, monkeypatch, streaming, mode
+    tmp_path, monkeypatch, streaming, enabled, mode
 ):
     prepare(tmp_path)
     instances = []
@@ -330,7 +331,7 @@ def test_real_sdk_managed_skill_and_business_mcp_cannot_expand_permissions(
         runtime = configured.ConfiguredNanobotRuntime(
             tmp_path,
             harness=HarnessConfig(
-                enabled=True, disabled_skills=(NAME,) if mode == "disabled" else ()
+                enabled=enabled, disabled_skills=(NAME,) if mode == "disabled" else ()
             ),
         )
         request = RunRequest(

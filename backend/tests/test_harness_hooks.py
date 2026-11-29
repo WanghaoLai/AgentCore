@@ -272,6 +272,7 @@ def test_required_checkpoint_factory_failure_never_calls_sdk(
         incoming = RunRequest(
             "private",
             "session",
+            user_id="owner",
             config=RuntimeConfig(
                 "tenant", "agent", "custom", "model", api_key=SecretStr("synthetic")
             ),

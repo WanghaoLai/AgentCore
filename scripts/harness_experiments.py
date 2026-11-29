@@ -43,8 +43,8 @@ def fingerprint(value):
 
 
 def profiles():
-    # No public governance/budget bypass switch exists. 'tool_only' still has
-    # finite generous limits; never patch a real admission boundary for ablation.
+    # All profiles keep the same mandatory admission and hard limits.
+    # The baseline leaves optional tuning off; tool_only uses generous limits.
     common = {
         "enabled": True,
         "max_tool_calls": 100,
@@ -78,7 +78,7 @@ def expected(scenario, policy):
         scenario["tool_rounds"],
         "completed",
     )
-    if policy.enabled and scenario["name"] == "cross_target":
+    if scenario["name"] == "cross_target":
         tools = 0
     if (
         policy.enabled
@@ -86,7 +86,7 @@ def expected(scenario, policy):
         and policy.loop_detection
     ):
         calls, tools, reason = 8, 5, "loop_detected"
-    elif policy.enabled and calls > policy.max_model_attempts:
+    elif calls > policy.max_model_attempts:
         calls = tools = policy.max_model_attempts
         reason = "budget_exceeded"
     return calls, tools, reason

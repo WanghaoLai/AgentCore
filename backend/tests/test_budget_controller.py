@@ -88,7 +88,7 @@ def incoming(text="prompt", session="session"):
     )
 
 
-def runtime_with(monkeypatch, tmp_path, options, make=None):
+def runtime_with(monkeypatch, tmp_path, options, make=None, *, enabled=True):
     from nanobot.providers import factory
 
     providers = []
@@ -100,7 +100,7 @@ def runtime_with(monkeypatch, tmp_path, options, make=None):
 
     monkeypatch.setattr(factory, "make_provider", create)
     runtime = configured.ConfiguredNanobotRuntime(
-        tmp_path, harness=HarnessConfig(enabled=True, **options)
+        tmp_path, harness=HarnessConfig(enabled=enabled, **options)
     )
     return runtime, providers
 
@@ -350,8 +350,9 @@ def test_provider_interceptor_clamps_real_request_and_unknown_usage_blocks_next(
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
 def test_deadline_stops_silent_real_sdk_and_cleanup_allows_next_run(
-    monkeypatch, tmp_path, streaming
+    monkeypatch, tmp_path, streaming, enabled
 ):
     async def scenario():
         block = True
@@ -365,6 +366,7 @@ def test_deadline_stops_silent_real_sdk_and_cleanup_allows_next_run(
             tmp_path,
             {"execution_timeout_s": 0.3, "cleanup_timeout_s": 0.2},
             lambda: Provider(on_call=request),
+            enabled=enabled,
         )
         started = asyncio.get_running_loop().time()
         if streaming:
@@ -393,8 +395,9 @@ def test_deadline_stops_silent_real_sdk_and_cleanup_allows_next_run(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("enabled", [False, True])
 def test_queue_deadline_never_constructs_waiting_bot_and_cancellation_settles_once(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, enabled
 ):
     async def scenario():
         started = asyncio.Event()
@@ -408,6 +411,7 @@ def test_queue_deadline_never_constructs_waiting_bot_and_cancellation_settles_on
             tmp_path,
             {"queue_timeout_s": 0.03, "execution_timeout_s": 1.0},
             lambda: Provider(on_call=blocked),
+            enabled=enabled,
         )
         active_task = asyncio.create_task(runtime.run(incoming()))
         await started.wait()
@@ -423,6 +427,22 @@ def test_queue_deadline_never_constructs_waiting_bot_and_cancellation_settles_on
             and run.snapshot().budget.active_reservations == 0
         )
         assert providers[0].closed and runtime._quarantine is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_hard_model_limit_remains_active_in_the_platform_runtime(
+    monkeypatch, tmp_path, enabled
+):
+    async def scenario():
+        runtime, providers = runtime_with(
+            monkeypatch, tmp_path, {"max_model_attempts": 0}, enabled=enabled
+        )
+        events = [event async for event in runtime.stream(incoming())]
+        assert events[-1].data["code"] == "budget_exceeded"
+        assert len(providers) == 1 and providers[0].closed
+        assert not providers[0].calls
 
     asyncio.run(scenario())
 
@@ -599,8 +619,9 @@ def test_native_summary_raw_fallback_does_not_reopen_root_budget(monkeypatch, tm
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
 def test_cleanup_timeout_quarantines_worker_and_retains_resources(
-    monkeypatch, tmp_path, streaming
+    monkeypatch, tmp_path, streaming, enabled
 ):
     async def scenario():
         class SlowClose(Provider):
@@ -608,7 +629,11 @@ def test_cleanup_timeout_quarantines_worker_and_retains_resources(
                 await asyncio.Event().wait()
 
         runtime, providers = runtime_with(
-            monkeypatch, tmp_path, {"cleanup_timeout_s": 0.03}, SlowClose
+            monkeypatch,
+            tmp_path,
+            {"cleanup_timeout_s": 0.03},
+            SlowClose,
+            enabled=enabled,
         )
         start = asyncio.get_running_loop().time()
         if streaming:
@@ -906,7 +931,7 @@ def test_repeated_cancellation_cannot_extend_cleanup_or_erase_first_reason():
 
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("streaming", [False, True])
-def test_native_iteration_exhaustion_is_failure_only_when_harness_is_enabled(
+def test_native_iteration_exhaustion_is_failure_on_governed_adapter(
     sdk, bot_factory, enabled, streaming
 ):
     from app.runtime.adapters.nanobot import NanobotRuntimeAdapter

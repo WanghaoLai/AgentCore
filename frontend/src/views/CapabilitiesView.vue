@@ -174,8 +174,8 @@ onBeforeUnmount(() => {
         <div v-if="config" class="capability-state" role="status">
           <strong>{{
             config.enabled
-              ? "执行治理已启用"
-              : "执行治理未启用，所选服务与技能暂不装配"
+              ? "安全准入生效，执行优化已启用"
+              : "安全准入生效，执行优化已关闭"
           }}</strong>
           <p>
             每次运行：最多 {{ config.limits.max_model_attempts }} 次模型尝试、{{

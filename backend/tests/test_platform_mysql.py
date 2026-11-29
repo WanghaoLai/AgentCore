@@ -618,8 +618,9 @@ def test_mcp_management_rbac_revisions_selection_and_safe_projection(platform):
 
 
 @pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("enabled", [False, True])
 def test_http_selected_business_mcp_reaches_native_sdk_and_public_history(
-    platform, tmp_path, monkeypatch, streaming
+    platform, tmp_path, monkeypatch, streaming, enabled
 ):
     from app.harness import HarnessConfig
     from app.runtime.configured import ConfiguredNanobotRuntime
@@ -684,7 +685,7 @@ def test_http_selected_business_mcp_reaches_native_sdk_and_public_history(
 
     async def scenario():
         runtime = ConfiguredNanobotRuntime(
-            tmp_path, harness=HarnessConfig(enabled=True)
+            tmp_path, harness=HarnessConfig(enabled=enabled)
         )
         async with platform(runtime) as (client, tokens, _, _tenant, _users):
             _, agent, session = await create_graph(client, tokens["owner"])
@@ -708,13 +709,19 @@ def test_http_selected_business_mcp_reaches_native_sdk_and_public_history(
                 },
             )
             assert chosen.status_code == 200, chosen.text
+            route = "/api/v1/chat/stream" if streaming else "/api/v1/chat"
+            payload = {
+                "session_id": session["id"],
+                "message": "Find published knowledge",
+            }
+            for role, status in (("viewer", 403), ("member", 404)):
+                denied = await client.post(route, headers=tokens[role], json=payload)
+                assert denied.status_code == status
+            assert not providers
             response = await client.post(
-                "/api/v1/chat/stream" if streaming else "/api/v1/chat",
+                route,
                 headers=tokens["owner"],
-                json={
-                    "session_id": session["id"],
-                    "message": "Find published knowledge",
-                },
+                json=payload,
             )
             assert response.status_code == 200, response.text
             assert "Verified citation: knowledge://" in response.text

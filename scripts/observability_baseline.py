@@ -17,7 +17,6 @@ import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,7 +34,7 @@ from app.runtime.types import RunRequest, RuntimeConfig
 from app.settings import Settings
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from nanobot.agent.tools.base import Tool, ToolResult
+from nanobot.agent.tools.base import ToolResult
 from nanobot.config.home import set_home_path
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export import SpanExportResult
@@ -168,19 +167,6 @@ class WireCollector(Collector):
         self.worker.join(timeout=2)
 
 
-class ControlledTool(Tool):
-    name = "baseline_tool"
-    description = "Safe test fixture; returns a constant without IO."
-    parameters: ClassVar = {
-        "type": "object",
-        "properties": {"fail": {"type": "boolean"}},
-        "additionalProperties": False,
-    }
-
-    async def execute(self, fail=False):
-        return ToolResult.error(PRIVATE) if fail else PRIVATE
-
-
 async def baseline(*, publish=False, harness=False, wire=False):
     # Preserve real startup settings before synthetic credentials activate the
     # native SDK in this isolated process.
@@ -254,21 +240,15 @@ async def baseline(*, publish=False, harness=False, wire=False):
             messages[-1]["role"] != "tool" or user.startswith("LOOP-TOOL")
         )
         message = {"role": "assistant", "content": PRIVATE if not tool else None}
-        baseline_tool = any(
-            item["function"]["name"] == "baseline_tool"
-            for item in payload.get("tools", [])
-        )
         if tool:
             message["tool_calls"] = [
                 {
                     "id": "private-tool-id-" + str(len(received)),
                     "type": "function",
                     "function": {
-                        "name": "baseline_tool" if baseline_tool else "message",
+                        "name": "message",
                         "arguments": json.dumps(
-                            {"fail": "TOOL-ERROR" in user}
-                            if baseline_tool
-                            else {
+                            {
                                 "content": PRIVATE
                                 + (
                                     "-FAIL"
@@ -406,20 +386,18 @@ async def baseline(*, publish=False, harness=False, wire=False):
 
             def build(*args, **kwargs):
                 bot = original_build(*args, **kwargs)
-                if kwargs.get("governance") is None:
-                    bot._loop.tools.register(ControlledTool())
-                else:
-                    # Controlled IO body on the real admitted native type. Avoid
-                    # real message delivery suppressing the ordinary SDK reply.
-                    async def execute(content, **kwargs):
-                        governed_executions.append(True)
-                        return (
-                            ToolResult.error(PRIVATE)
-                            if content.endswith("-FAIL")
-                            else PRIVATE
-                        )
 
-                    bot._loop.tools.get("message").execute = execute
+                # Controlled IO body on the real admitted native type. Avoid
+                # real message delivery suppressing the ordinary SDK reply.
+                async def execute(content, **kwargs):
+                    governed_executions.append(True)
+                    return (
+                        ToolResult.error(PRIVATE)
+                        if content.endswith("-FAIL")
+                        else PRIVATE
+                    )
+
+                bot._loop.tools.get("message").execute = execute
                 return bot
 
             configured.build_bot = build
@@ -478,10 +456,9 @@ async def baseline(*, publish=False, harness=False, wire=False):
                     2 if mcp_research else int("TOOL" in mode and "DENIED" not in mode)
                 )
                 assert len(tools) == expected_tools
-                if runtime.harness.enabled:
-                    assert len(governed_executions) - before == (
-                        0 if mcp_research else expected_tools
-                    )
+                assert len(governed_executions) - before == (
+                    0 if mcp_research else expected_tools
+                )
                 if tools:
                     assert tools[0].attributes[
                         "langfuse.observation.metadata.status"
@@ -493,36 +470,33 @@ async def baseline(*, publish=False, harness=False, wire=False):
                     assert counts.get("input", counts.get("input_tokens")) == 10, counts
                     assert counts.get("output", counts.get("output_tokens")) == 3
                 root = roots[0]
-                if runtime.harness.enabled:
-                    attrs = root.attributes
-                    prefix = "langfuse.observation.metadata."
-                    assert attrs[prefix + "model_attempts"] == len(generations)
-                    assert attrs[prefix + "tool_calls"] == len(tools)
-                    assert attrs[prefix + "budget_reported_tokens"] == 13 * len(
-                        generations
+                attrs = root.attributes
+                prefix = "langfuse.observation.metadata."
+                assert attrs[prefix + "model_attempts"] == len(generations)
+                assert attrs[prefix + "tool_calls"] == len(tools)
+                assert attrs[prefix + "budget_reported_tokens"] == 13 * len(generations)
+                assert (
+                    attrs[prefix + "budget_estimated_tokens"]
+                    == attrs[prefix + "budget_active_reservations"]
+                    == 0
+                )
+                assert attrs[prefix + "stop_reason"] == "completed"
+                assert "langfuse.observation.usage_details" not in attrs
+                assert (
+                    sum(
+                        attrs[prefix + p]
+                        for p in ("queue_ms", "execution_ms", "cleanup_ms")
                     )
+                    <= attrs[prefix + "duration_ms"] + 3
+                )
+                for tool_span in tools:
                     assert (
-                        attrs[prefix + "budget_estimated_tokens"]
-                        == attrs[prefix + "budget_active_reservations"]
-                        == 0
+                        tool_span.attributes[prefix + "scope_id"]
+                        == attrs[prefix + "scope_id"]
                     )
-                    assert attrs[prefix + "stop_reason"] == "completed"
-                    assert "langfuse.observation.usage_details" not in attrs
-                    assert (
-                        sum(
-                            attrs[prefix + p]
-                            for p in ("queue_ms", "execution_ms", "cleanup_ms")
-                        )
-                        <= attrs[prefix + "duration_ms"] + 3
-                    )
-                    for tool_span in tools:
-                        assert (
-                            tool_span.attributes[prefix + "scope_id"]
-                            == attrs[prefix + "scope_id"]
-                        )
-                        assert tool_span.attributes.get(prefix + "tool_call_id")
-                    if mcp_research:
-                        assert attrs[prefix + "mcp_connected"] == 1
+                    assert tool_span.attributes.get(prefix + "tool_call_id")
+                if mcp_research:
+                    assert attrs[prefix + "mcp_connected"] == 1
                 assert root.attributes.get(
                     "langfuse.observation.metadata.tool_blocked_policy", 0
                 ) == int("DENIED" in mode)
@@ -577,15 +551,14 @@ async def baseline(*, publish=False, harness=False, wire=False):
             await execute("TOOL", True)
             await execute("TOOL-NORMAL")
             await execute("TOOL-ERROR", True)
-            if runtime.harness.enabled:
-                original_policy = runtime.harness
-                try:
-                    runtime.harness = original_policy.model_copy(
-                        update={"denied_tools": ("message",)}
-                    )
-                    await execute("TOOL-DENIED", True)
-                finally:
-                    runtime.harness = original_policy
+            original_policy = runtime.harness
+            try:
+                runtime.harness = original_policy.model_copy(
+                    update={"denied_tools": ("message",)}
+                )
+                await execute("TOOL-DENIED", True)
+            finally:
+                runtime.harness = original_policy
             openai_config = config
             config = replace(
                 config,

@@ -47,7 +47,7 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem('access_token')), null);
   // Task 2.10: actual management APIs, MCP/Skill selection and governed SDK SSE.
   await page.goto(`${root}/app/capabilities`);
-  await page.getByText('执行治理已启用', {exact:true}).waitFor();
+  await page.getByText('安全准入生效，执行优化已启用', {exact:true}).waitFor();
   await page.getByRole('tab', {name:'工作空间管理'}).click();
   await page.getByRole('button', {name:'登记知识服务', exact:true}).click();
   await page.getByRole('dialog', {name:'登记 MCP 服务'}).getByRole('button', {name:'登记服务', exact:true}).click();

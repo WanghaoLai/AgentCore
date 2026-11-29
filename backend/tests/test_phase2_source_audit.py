@@ -219,39 +219,36 @@ def test_actual_platform_tool_assembly_without_model_requests():
         from pathlib import Path
         from pydantic import SecretStr
         sys.path.insert(0, str(Path.cwd() / "backend"))
-        from app.runtime.configured import build_bot
-        from app.runtime.types import RuntimeConfig
+        from app.runtime.configured import ConfiguredNanobotRuntime
+        from app.runtime.types import RunRequest, RuntimeConfig
 
         async def scenario():
             with tempfile.TemporaryDirectory(prefix="agentcore-source-audit-") as tmp:
                 root = Path(tmp)
-                bot = build_bot(
-                    RuntimeConfig(
+                request = RunRequest(
+                    "fixture", "fixture-session", user_id="fixture-owner",
+                    config=RuntimeConfig(
                         "audit-tenant", "audit-agent", "custom", "audit-model",
                         base_url="http://127.0.0.1:9/v1",
                         api_key=SecretStr("audit-only-not-a-real-key"),
                     ),
-                    root / "workspace", root / "config.json",
                 )
-                try:
+                async with ConfiguredNanobotRuntime(root).adapter(request) as adapter:
+                    bot = adapter.bot
                     loop = bot._loop  # Read-only audit, not a production extension.
                     assert set(loop.tools.tool_names) == {
-                        "create_goal", "message", "read_session", "search_sessions",
-                        "send_session_message", "subagent", "update_goal",
+                        "message", "read_session", "search_sessions",
+                        "send_session_message", "subagent",
                     }
-                    child_tools = loop.subagents._build_tools()
-                    assert child_tools is not loop.tools
-                    assert child_tools.tool_names == []
+                    assert adapter.governance is not None
                     assert bot._mcp_provider is None
                     assert loop.max_iterations == 20
-                finally:
-                    await bot.aclose()
         asyncio.run(scenario())
         """
     )
 
 
-PLATFORM_PROBE = """
+NATIVE_PROBE = """
 import asyncio
 import sys
 import tempfile
@@ -259,21 +256,27 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from pydantic import SecretStr
 sys.path.insert(0, str(Path.cwd() / "backend"))
-from app.runtime.configured import build_bot
+from app.runtime.configured import sdk_config
 from app.runtime.types import RuntimeConfig
+from nanobot import Nanobot
+from nanobot.agent.loop import AgentLoop
+from nanobot.agent.tools.registry import ToolRegistry
+from nanobot.goal.assembly import install_goal
 
 @asynccontextmanager
-async def platform_bot():
+async def native_bot():
     with tempfile.TemporaryDirectory(prefix="agentcore-followup-audit-") as tmp:
         root = Path(tmp)
-        bot = build_bot(
+        config = sdk_config(
             RuntimeConfig(
                 "audit-tenant", "audit-agent", "custom", "audit-model",
                 base_url="http://127.0.0.1:9/v1",
                 api_key=SecretStr("audit-only-not-a-real-key"),
             ),
-            root / "workspace", root / "config.json",
+            workspace=root / "workspace", source=root / "config.json",
         )
+        loop = AgentLoop.from_config(config, tool_registry=ToolRegistry(), builtin_assembly=install_goal)
+        bot = Nanobot(loop, config=config)
         try:
             yield bot
         finally:
@@ -283,7 +286,7 @@ async def platform_bot():
 
 def test_native_commands_bypass_runner_hooks_without_enabling_shell():
     real_sdk_probe(
-        PLATFORM_PROBE
+        NATIVE_PROBE
         + """
 from nanobot.agent.hook import AgentHook
 from nanobot.triggers.local_store import LocalTriggerStore
@@ -298,7 +301,7 @@ class RejectRunnerHook(AgentHook):
         raise RuntimeError("runner would reject this request")
 
 async def scenario():
-    async with platform_bot() as bot:
+    async with native_bot() as bot:
         hook = RejectRunnerHook()
         for command, expected in [
             ("/help", "/trigger"),
@@ -323,10 +326,10 @@ asyncio.run(scenario())
 
 def test_dream_tools_are_independent_of_disabled_file_tools():
     real_sdk_probe(
-        PLATFORM_PROBE
+        NATIVE_PROBE
         + """
 async def scenario():
-    async with platform_bot() as bot:
+    async with native_bot() as bot:
         assert not bot._loop.tools.has("write_file")
         dream_tools = bot._loop.context.memory.build_dream_tools()
         assert dream_tools is not bot._loop.tools
@@ -629,10 +632,10 @@ def test_dream_command_schedules_outside_loop_background_tracking():
 
 def test_bot_close_waits_for_tracked_background_work_without_its_own_deadline():
     real_sdk_probe(
-        PLATFORM_PROBE
+        NATIVE_PROBE
         + """
 async def scenario():
-    async with platform_bot() as bot:
+    async with native_bot() as bot:
         started, release = asyncio.Event(), asyncio.Event()
         async def background():
             started.set()

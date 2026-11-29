@@ -65,6 +65,15 @@ def check_environment():
         raise RuntimeError(
             "后端依赖不完整，请按 docs/phase1.md 安装仓库 SDK 与 Python 依赖。"
         )
+    sdk = subprocess.run(
+        [str(python), str(ROOT / "scripts/verify_upstreams.py"), "--check-install"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if sdk.returncode:
+        raise RuntimeError("nanobot 安装或源码指纹核验失败，请按 docs/phase1.md 核对。")
     return str(python), npm
 
 

@@ -113,6 +113,7 @@ def test_real_sdk_progress_starts_before_slow_tool_and_refusals_never_run(
         request = RunRequest(
             "controlled",
             "session",
+            user_id="owner",
             config=RuntimeConfig(
                 "tenant", "agent", "custom", "model", api_key=SecretStr("synthetic")
             ),

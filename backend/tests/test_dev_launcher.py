@@ -19,6 +19,29 @@ dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)
 
 
+def test_check_environment_rejects_an_unverified_sdk(monkeypatch, tmp_path):
+    for name in (".venv/bin/python", "frontend/node_modules/vite/bin/vite.js"):
+        file = tmp_path / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    monkeypatch.setattr(dev, "ROOT", tmp_path)
+    monkeypatch.setattr(dev.shutil, "which", lambda name: name)
+    monkeypatch.setattr(dev.subprocess, "check_output", lambda *a, **kw: "24.0.0")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, int("--check-install" in command))
+
+    monkeypatch.setattr(dev.subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="nanobot"):
+        dev.check_environment()
+    assert calls[-1][1:] == [
+        str(tmp_path / "scripts/verify_upstreams.py"),
+        "--check-install",
+    ]
+
+
 @pytest.fixture
 def launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(dev, "ROOT", tmp_path)

@@ -12,13 +12,15 @@ if TYPE_CHECKING:
 
 
 class HarnessConfig(BaseModel):
-    """Server-owned implemented capabilities; request bodies cannot override them."""
+    """Server-owned limits and optional loop and context tuning."""
 
     model_config = ConfigDict(
         frozen=True, extra="forbid", strict=True, hide_input_in_errors=True
     )
 
-    enabled: bool = False
+    enabled: bool = (
+        False  # Optional tuning only. Admission and hard limits always apply.
+    )
     denied_tools: tuple[str, ...] = ()
     context_window_tokens: int = Field(default=32768, ge=4096, le=2000000)
     max_tool_result_chars: int = Field(default=16000, ge=512, le=65536)
@@ -67,6 +69,8 @@ class RunContext:
     user_id: str | None
     agent_id: str | None
     policy: HarnessConfig
+    task_id: str | None = None
+    task_generation: int | None = None
     scope_id: str = field(default_factory=lambda: str(uuid4()))
     parent_scope_id: str | None = None
 
@@ -81,6 +85,21 @@ class RunContext:
             user_id=request.user_id,
             agent_id=request.config.agent_id if request.config else None,
             policy=policy.model_copy(),
+            task_id=request.task_id,
+            task_generation=request.task_generation,
+        )
+
+    def matches(self, request: "RunRequest") -> bool:
+        config = request.config
+        return (
+            self.run_id == request.run_id
+            and self.session_id == request.session_id
+            and self.user_id == request.user_id
+            and self.tenant_id == (config.tenant_id if config else None)
+            and self.agent_id == (config.agent_id if config else None)
+            and self.task_id == request.task_id
+            and type(self.task_generation) is type(request.task_generation)
+            and self.task_generation == request.task_generation
         )
 
     def child(self) -> "RunContext":

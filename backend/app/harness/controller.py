@@ -323,6 +323,9 @@ class RunController:
             or scope.tenant_id != self.context.tenant_id
             or scope.user_id != self.context.user_id
             or scope.agent_id != self.context.agent_id
+            or scope.task_id != self.context.task_id
+            or type(scope.task_generation) is not type(self.context.task_generation)
+            or scope.task_generation != self.context.task_generation
             or scope.policy != self.context.policy
         ):
             raise ValueError("Scope does not belong to this run")

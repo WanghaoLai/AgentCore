@@ -50,7 +50,7 @@ def test_actual_sdk_config_disables_dangerous_tools_and_applies_prompt(
         )
         runtime = ConfiguredNanobotRuntime(tmp_path)
         async with runtime.adapter(
-            RunRequest("hello", "session", config=config)
+            RunRequest("hello", "session", config=config, user_id="owner")
         ) as adapter:
             bot = adapter.bot
             # Inspection verifies the actual SDK assembly; platform code uses only public APIs.

@@ -58,7 +58,7 @@ def test_isolated_native_ablation_matrix_and_safe_reproducible_report(tmp_path):
         )
     for row in rows:
         if row["scenario"] == "cross_target":
-            assert row["tool_executions"] == (1 if row["profile"] == "baseline" else 0)
+            assert row["tool_executions"] == 0
         if row["scenario"] == "stable_failure" and row["profile"] == "full":
             assert row["provider_requests"] == 8 and row["tool_executions"] == 5
             assert row["stop_reason"] == "loop_detected"

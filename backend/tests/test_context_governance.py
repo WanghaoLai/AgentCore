@@ -429,7 +429,7 @@ def test_real_sdk_long_history_uses_native_compaction_in_private_namespace(
             for i in range(16)
         )
         request = incoming(message="CURRENT-USER-QUESTION", history=history)
-        request.config = replace(request.config, max_tokens=256)
+        request = replace(request, config=replace(request.config, max_tokens=256))
         trace = RunTrace(
             Observability(
                 Settings(_env_file=None, observability_enabled=False), key="test"
@@ -452,7 +452,7 @@ def test_real_sdk_long_history_uses_native_compaction_in_private_namespace(
         ).is_file()
         runtime.observability = None
         other = incoming(user="b", session="other")
-        other.config = replace(other.config, max_tokens=256)
+        other = replace(other, config=replace(other.config, max_tokens=256))
         await runtime.run(other)
         assert "私密历史内容" not in str(providers[-1].requests)
 

@@ -229,6 +229,7 @@ def test_real_sdk_observability_baseline_in_isolated_process(tmp_path):
         "NORMAL",
         "SSE",
         "TOOL",
+        "TOOL-DENIED",
         "ANTHROPIC",
         "ANTHROPIC-SSE",
         "FAIL",
