@@ -9,6 +9,7 @@ from test_phase2_source_audit import real_sdk_probe, source_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 AUDIT = ROOT / "docs/phase4-task4.1.md"
+ROADMAP = ROOT / "docs/architecture/AgentCore_Redesign_Roadmap.md"
 
 
 def test_phase4_audit_evidence_matches_current_symbols_and_links():
@@ -19,25 +20,61 @@ def test_phase4_audit_evidence_matches_current_symbols_and_links():
     )
     assert [key for key, *_ in anchors] == [f"E{n:02}" for n in range(1, 17)]
     for key, path, line, symbol in anchors:
-        node = source_tree(path)
-        for part in symbol.split("."):
-            node = next(
+        node = source_symbol(source_tree(path), symbol)
+        assert node.lineno == int(line), f"{key}: {path}:{symbol}"
+    assert_local_links(AUDIT, document)
+
+
+def source_symbol(node, symbol):
+    for part in symbol.split("."):
+        node = next(
+            (
                 child
                 for child in node.body
                 if isinstance(
                     child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
                 )
                 and child.name == part
-            )
-        assert node.lineno == int(line), f"{key}: {path}:{symbol}"
+            ),
+            None,
+        )
+        assert node is not None, symbol
+    return node
+
+
+def assert_local_links(document_path, document):
     for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", document):
         parts = urlsplit(target)
         if parts.scheme or not parts.path:
             continue
-        path = (AUDIT.parent / unquote(parts.path)).resolve()
+        path = (document_path.parent / unquote(parts.path)).resolve()
         assert path.is_relative_to(ROOT) and path.is_file(), target
         if re.fullmatch(r"L\d+", parts.fragment):
             assert 1 <= int(parts.fragment[1:]) <= len(path.read_text().splitlines())
+
+
+def test_redesign_roadmap_links_and_nanobot_patch_symbols():
+    document = ROADMAP.read_text()
+    assert_local_links(ROADMAP, document)
+    patch_table = document.split(
+        "| 补丁 | 修改文件与当前符号 | 实际用途、后续处置 |\n", 1
+    )[1]
+    patch_table = patch_table.split("\n\n", 1)[0]
+    patches = re.findall(
+        r"^\| [^|]+ \| \[[^\]]+\]\(([^)]+)\) · ([^|]+) \|",
+        patch_table,
+        re.MULTILINE,
+    )
+    patch_paths = {path for path, _ in patches}
+    assert len(patches) == len(patch_paths) == 10
+    for path, symbols in patches:
+        source_path = (ROADMAP.parent / path).resolve().relative_to(ROOT)
+        assert source_path.is_relative_to("references/nanobot/nanobot")
+        tree = source_tree(str(source_path))
+        names = re.findall(r"`([\w.]+)`", symbols)
+        assert names, source_path
+        for name in names:
+            source_symbol(tree, name)
 
 
 def test_pinned_registry_rechecks_prepared_object_and_honors_admission():
