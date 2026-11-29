@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 import anyio
 
 from app.db.async_engine import (
+    DatabaseRevisionError,
     create_engine,
     session_factory,
     verify_connection,
@@ -22,6 +23,8 @@ async def database_resources():
         try:
             await verify_connection(engine)
             await verify_revision(engine)
+        except DatabaseRevisionError:
+            raise
         except Exception:  # noqa: BLE001 - Connection exceptions can contain credentials.
             raise RuntimeError(
                 "Database connection failed; check local configuration"

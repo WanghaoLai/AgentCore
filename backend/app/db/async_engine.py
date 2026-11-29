@@ -5,11 +5,22 @@ from collections.abc import AsyncIterator
 import anyio
 from fastapi import HTTPException, Request
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.db.settings import DatabaseSettings
 
 SCHEMA_REVISION = "0006_durable_tasks"
+
+
+class DatabaseRevisionError(RuntimeError):
+    def __init__(self):
+        super().__init__(
+            f"Database migration required: expected {SCHEMA_REVISION}. "
+            "Run `.venv/bin/alembic -c backend/alembic.ini current` to check "
+            "the installed revision. If behind, back up the database and run "
+            "`.venv/bin/alembic -c backend/alembic.ini upgrade head`."
+        )
 
 
 def create_engine(settings: DatabaseSettings):
@@ -45,11 +56,19 @@ async def verify_connection(engine):
 
 async def verify_revision(engine):
     async with engine.connect() as connection:
-        versions = (
-            await connection.scalars(text("SELECT version_num FROM alembic_version"))
-        ).all()
+        try:
+            versions = (
+                await connection.scalars(
+                    text("SELECT version_num FROM alembic_version")
+                )
+            ).all()
+        except DBAPIError as error:
+            # MySQL ER_NO_SUCH_TABLE: the database has no Alembic metadata yet.
+            if error.orig.args[:1] == (1146,):
+                raise DatabaseRevisionError() from None
+            raise
         if versions != [SCHEMA_REVISION]:
-            raise RuntimeError("Database migration required")
+            raise DatabaseRevisionError()
 
 
 def session_factory(engine):

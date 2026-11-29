@@ -60,7 +60,9 @@
 tail -f .local/dev/backend.log .local/dev/frontend.log
 ```
 
-数据库连接或迁移版本错误时，先检查本地 MySQL、`.env` 和 Alembic 版本，按 Phase 1 文档处理后重新启动。进程被 `kill -9`、系统断电等情况无法执行退出清理，残留端口会在下次启动时被检测到；需要自行确认原服务状态，脚本不会盲目终止占用者。
+启动器在后端健康检查通过后启动前端。两端都打不开时，先查看 `.local/dev/backend.log`。`Database connection failed` 时检查本地 MySQL、`.env` 和数据库账号权限。`Database migration required` 时，从仓库根目录执行 `.venv/bin/alembic -c backend/alembic.ini current` 核对当前版本。低于日志中要求的版本时，先按数据库文档备份，再运行 `.venv/bin/alembic -c backend/alembic.ini upgrade head` 和 `.venv/bin/alembic -c backend/alembic.ini check`，最后重新启动。 [数据库迁移与备份](database.md)
+
+进程被 `kill -9`、系统断电等情况无法执行退出清理，残留端口会在下次启动时被检测到；需要自行确认原服务状态，脚本不会盲目终止占用者。
 
 ## 验证
 
