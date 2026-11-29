@@ -48,15 +48,44 @@ try {
   // Task 2.10: actual management APIs, MCP/Skill selection and governed SDK SSE.
   await page.goto(`${root}/app/capabilities`);
   await page.getByText('执行治理已启用', {exact:true}).waitFor();
+  await page.getByRole('tab', {name:'工作空间管理'}).click();
   await page.getByRole('button', {name:'登记知识服务', exact:true}).click();
-  await page.getByRole('checkbox', {name:'选择服务 业务知识服务', exact:true}).waitFor();
+  await page.getByRole('dialog', {name:'登记 MCP 服务'}).getByRole('button', {name:'登记服务', exact:true}).click();
+  await page.getByRole('dialog', {name:'登记 MCP 服务'}).waitFor({state:'hidden'});
   await page.getByRole('button', {name:'发布技能 business-research', exact:true}).click();
+  await page.getByText('已发布', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'登记知识服务', exact:true}).click();
+  const registration = page.getByRole('dialog', {name:'登记 MCP 服务'});
+  await registration.getByLabel('服务名称').fill('待删除的知识服务');
+  await registration.getByRole('button', {name:'登记服务', exact:true}).click();
+  await registration.waitFor({state:'hidden'});
+  await page.getByRole('tab', {name:'Agent 配置'}).click();
   const skill = page.getByRole('checkbox', {name:'选择技能 business-research', exact:true});
   await skill.waitFor();
   await page.getByRole('checkbox', {name:'选择服务 业务知识服务', exact:true}).check();
+  const removable = page.getByRole('checkbox', {name:'选择服务 待删除的知识服务', exact:true});
+  await removable.check();
   await skill.check();
   await page.getByRole('button', {name:'保存 Agent 能力', exact:true}).click();
   await page.waitForFunction(() => document.querySelector('.capability-grid')?.textContent.includes('可用 · $business-research'));
+  await page.getByRole('tab', {name:'工作空间管理'}).click();
+  const remove = page.getByRole('button', {name:'删除服务 待删除的知识服务', exact:true});
+  await remove.click();
+  const confirmation = page.getByRole('dialog', {name:'删除 MCP 服务'});
+  await confirmation.getByRole('button', {name:'删除服务', exact:true}).click();
+  await remove.waitFor({state:'detached'});
+  if (process.env.AGENTCORE_BROWSER_SCREENSHOT) {
+    await confirmation.waitFor({state:'hidden'});
+    await page.waitForFunction(() => !document.querySelector('.el-message'));
+    await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-capability-management.png'),fullPage:true});
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-capability-management-mobile.png'),fullPage:true});
+    await page.setViewportSize({width:1440,height:1000});
+  }
+  await page.getByRole('tab', {name:'Agent 配置'}).click();
+  await removable.waitFor({state:'detached'});
+  assert.equal(await skill.isChecked(), true);
   if (process.env.AGENTCORE_BROWSER_SCREENSHOT) {
     await page.screenshot({path:process.env.AGENTCORE_BROWSER_SCREENSHOT.replace('.png','-capabilities.png'),fullPage:true});
     await page.setViewportSize({width:390,height:844});
@@ -99,7 +128,7 @@ try {
   await viewer.waitForURL('**/app/workbench');
   await viewer.goto(`${root}/app/capabilities`);
   await viewer.getByText('当前 Agent 为只读配置。',{exact:true}).waitFor();
-  assert.equal(await viewer.getByRole('button',{name:'登记知识服务',exact:true}).count(),0);
+  assert.equal(await viewer.getByRole('tab',{name:'工作空间管理',exact:true}).count(),0);
   assert.equal(await viewer.getByRole('checkbox',{name:'选择服务 业务知识服务',exact:true}).isDisabled(),true);
   await viewerContext.close();
   assert.deepEqual(errors, []);

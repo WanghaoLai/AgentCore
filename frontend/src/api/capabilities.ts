@@ -34,6 +34,15 @@ export interface MCPServer extends MCPChoice {
   prompts: string[];
   has_authorization: boolean;
 }
+export interface MCPRegistration {
+  name: string;
+  transport: MCPServer["transport"];
+  url?: string;
+  authorization_ref?: string;
+  tools: string[];
+  resources: string[];
+  prompts: string[];
+}
 export interface SkillCatalog {
   revision: number;
   catalog: { name: string; sha256: string; description: string }[];
@@ -78,14 +87,10 @@ export const capabilityApi = {
       names,
     });
   },
-  async registerKnowledge(revision: number) {
+  async register(revision: number, service: MCPRegistration) {
     return http.post("/mcp/servers", {
       expected_revision: revision,
-      name: "业务知识服务",
-      transport: "knowledge",
-      tools: ["search", "get_document"],
-      resources: ["knowledge://catalog"],
-      prompts: ["research"],
+      ...service,
     });
   },
   async enable(id: string, revision: number, enabled: boolean) {
@@ -93,6 +98,9 @@ export const capabilityApi = {
       expected_revision: revision,
       enabled,
     });
+  },
+  async remove(id: string, revision: number) {
+    return http.delete(`/mcp/servers/${id}`, { params: { revision } });
   },
   async publish(name: string, revision: number, enabled = true) {
     return http.post("/skills/publish", {

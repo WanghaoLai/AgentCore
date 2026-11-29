@@ -32,7 +32,8 @@ def test_source_references_resolve_without_intermediate_documentation():
         ("views/SessionsView.vue", ("已归档", "恢复会话", "导出 Markdown")),
         ("views/TasksView.vue", ("新建任务", "任务内容", "提交任务")),
         ("views/TaskDetailView.vue", ("重新连接", "确认取消", "安全重试")),
-        ("views/CapabilitiesView.vue", ("登记知识服务", "保存 Agent 能力")),
+        ("views/CapabilitiesView.vue", ("Agent 配置", "工作空间管理", "保存 Agent 能力")),
+        ("components/CapabilityManagement.vue", ("登记知识服务", "发布技能", "删除")),
     ],
 )
 def test_quick_start_uses_labels_visible_in_the_current_app(source, controls):

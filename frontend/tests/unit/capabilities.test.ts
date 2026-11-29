@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
-import ElementPlus from "element-plus";
+import ElementPlus, { ElMessageBox } from "element-plus";
 import CapabilitiesView from "@/views/CapabilitiesView.vue";
 import HarnessPanel from "@/components/HarnessPanel.vue";
 import ToolTimeline from "@/components/ToolTimeline.vue";
-import { capabilityApi } from "@/api/capabilities";
+import { capabilityApi, type MCPServer } from "@/api/capabilities";
+import { HttpError } from "@/api/http";
 import { useAuthStore } from "@/stores/auth";
 import { useWorkspaceStore } from "@/stores/workspace";
 
@@ -73,7 +74,7 @@ it("hides administrator publication and disables selection for read-only agents"
   });
   wrapper = mount(CapabilitiesView, { global: { plugins: [ElementPlus] } });
   await flushPromises();
-  expect(wrapper.text()).not.toContain("管理员发布");
+  expect(wrapper.text()).not.toContain("工作空间管理");
   expect(
     wrapper
       .get('input[aria-label="选择服务 knowledge"]')
@@ -114,6 +115,115 @@ it("saves MCP and Skill selection in one revision and blocks mixed snapshots", a
       .find((b) => b.text() === "保存 Agent 能力")!
       .attributes("disabled"),
   ).toBeDefined();
+});
+
+const service: MCPServer = {
+  id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  name: "业务知识服务",
+  enabled: true,
+  transport: "knowledge",
+  tools: ["search", "get_document"],
+  resources: [],
+  prompts: [],
+  has_authorization: false,
+};
+const confirmed = "confirm" as Awaited<ReturnType<typeof ElMessageBox.confirm>>;
+
+async function openWorkspace() {
+  wrapper = mount(CapabilitiesView, { global: { plugins: [ElementPlus] } });
+  await flushPromises();
+  await wrapper.get("#tab-workspace").trigger("click");
+  await flushPromises();
+  return wrapper;
+}
+
+it("lets an owner manage a workspace with no Agent and confirms deletion by ID", async () => {
+  useWorkspaceStore().agents = [];
+  const duplicate = { ...service, id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" };
+  vi.mocked(capabilityApi.servers)
+    .mockResolvedValueOnce({ revision: 1, servers: [service, duplicate] })
+    .mockResolvedValueOnce({ revision: 2, servers: [service] });
+  vi.mocked(capabilityApi.catalog)
+    .mockResolvedValueOnce({ revision: 1, catalog: [], releases: [] })
+    .mockResolvedValueOnce({ revision: 2, catalog: [], releases: [] });
+  const remove = vi
+    .spyOn(capabilityApi, "remove")
+    .mockResolvedValue({} as never);
+  const confirm = vi
+    .spyOn(ElMessageBox, "confirm")
+    .mockRejectedValueOnce("cancel")
+    .mockResolvedValueOnce(confirmed);
+  const view = await openWorkspace();
+  expect(capabilityApi.mcp).not.toHaveBeenCalled();
+  expect(view.text()).toContain(duplicate.id);
+  const action = view.findAll('button[aria-label="删除服务 业务知识服务"]')[1]!;
+  await action.trigger("click");
+  await flushPromises();
+  expect(remove).not.toHaveBeenCalled();
+  await action.trigger("click");
+  await flushPromises();
+  expect(confirm.mock.calls[1]?.[0]).toContain(duplicate.id);
+  expect(remove).toHaveBeenCalledExactlyOnceWith(duplicate.id, 1);
+  expect(view.text()).not.toContain(duplicate.id);
+  expect(view.text()).toContain(service.id);
+});
+
+it("refreshes a stale directory after a delete conflict without retrying the delete", async () => {
+  vi.mocked(capabilityApi.servers).mockResolvedValue({
+    revision: 1,
+    servers: [service],
+  });
+  vi.spyOn(ElMessageBox, "confirm").mockResolvedValue(confirmed);
+  const remove = vi
+    .spyOn(capabilityApi, "remove")
+    .mockRejectedValue(new HttpError("conflict", 409));
+  const view = await openWorkspace();
+  vi.mocked(capabilityApi.servers).mockResolvedValue({
+    revision: 2,
+    servers: [service],
+  });
+  vi.mocked(capabilityApi.catalog).mockResolvedValue({
+    revision: 2,
+    catalog: [],
+    releases: [],
+  });
+  await view.get('button[aria-label="删除服务 业务知识服务"]').trigger("click");
+  await flushPromises();
+  expect(view.text()).toContain("工作空间配置已更新，请核对最新配置后重试");
+  expect(remove).toHaveBeenCalledExactlyOnceWith(service.id, 1);
+  expect(capabilityApi.servers).toHaveBeenCalledTimes(2);
+});
+
+it("registers an HTTPS service with the named capabilities and a reference only", async () => {
+  const register = vi
+    .spyOn(capabilityApi, "register")
+    .mockResolvedValue({} as never);
+  const view = await openWorkspace();
+  await view
+    .findAll("button")
+    .find((button) => button.text() === "登记知识服务")!
+    .trigger("click");
+  await flushPromises();
+  const form = view.get("#mcp-registration");
+  await form.get("input").setValue("文档检索");
+  await form.get("select").setValue("https");
+  await form.get('input[type="url"]').setValue("https://mcp.example.com/mcp");
+  await form
+    .get('input[autocomplete="off"]')
+    .setValue("env:AGENTCORE_MCP_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_DOCS_TOKEN");
+  await form.findAll("textarea")[0]!.setValue("search\nread\nsearch");
+  await form.trigger("submit");
+  await flushPromises();
+  expect(register).toHaveBeenCalledExactlyOnceWith(1, {
+    name: "文档检索",
+    transport: "https",
+    url: "https://mcp.example.com/mcp",
+    authorization_ref:
+      "env:AGENTCORE_MCP_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_DOCS_TOKEN",
+    tools: ["search", "read"],
+    resources: [],
+    prompts: [],
+  });
 });
 
 it("renders reported and estimated budgets separately from execution decisions", () => {
