@@ -170,13 +170,9 @@ PYTHONPATH=backend .venv/bin/python -m app.bootstrap --email owner@example.com
 
 看到「启动完成」后，打开 [前端](http://127.0.0.1:5173/app/) 或 [API 文档](http://127.0.0.1:8000/docs)。在终端按 `Ctrl+C`，或另开终端运行 `./stop.sh`。macOS 也可双击 `start.command` 和 `stop.command`。
 
-仓库默认关闭持久任务（`DURABLE_TASKS_ENABLED=false`）。需要后台任务时，先让 `TASK_REDIS_URL` 指向已运行的专用 Redis，例如 `redis://127.0.0.1:6379/0`。若还要使用受管知识服务和 Skill，将 `.env` 中的 `HARNESS` 设为 `HARNESS='{"enabled":true}'`，并重启服务。停止旧启动实例后，用下面的命令为本次启动启用任务入口并启动前端、API、Relay 和 Worker。
+仓库默认关闭持久任务（`DURABLE_TASKS_ENABLED=false`）。需要后台任务时，在 `.env` 设置 `DURABLE_TASKS_ENABLED=true`，并配置专用 Redis。首次设置后，用 `./start.sh` 启动前端、API、Relay 和 Worker。使用项目的 Unix 套接字时，启动器会按需启动 Redis。若还要使用受管知识服务和 Skill，将 `.env` 中的 `HARNESS` 设为 `HARNESS='{"enabled":true}'`，并重启服务。 [本地 Redis 配置](development.md#持久化任务进程)
 
-```bash
-./start.sh --with-tasks
-```
-
-启动器默认只监听本机。如果端口被占用，可运行 `./start.sh --backend-port 8001 --frontend-port 5174`，再用终端打印的地址访问。数据库迁移和 Redis 启动由管理员执行。
+启动器默认只监听本机。如果端口被占用，可运行 `./start.sh --backend-port 8001 --frontend-port 5174`，再用终端打印的地址访问。数据库迁移由管理员执行。
 
 ### 检查健康与观测
 

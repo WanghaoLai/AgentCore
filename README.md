@@ -12,7 +12,7 @@ AgentCore 支持模型和 Agent 配置、流式对话、可见会话记录、Har
 
 访问 `http://127.0.0.1:5173/app/`。在启动终端按 Ctrl+C，或另开终端执行 `./stop.sh`，即可停止前后端。macOS 也可双击 `start.command` / `stop.command`。端口、热重载和日志说明见 [启动脚本](docs/development.md)。
 
-配置专用 Redis 后使用 `./start.sh --with-tasks` 启动持久任务进程，从侧栏进入任务中心。排空与故障恢复见 [Phase 3 验收与运行手册](docs/phase3-acceptance.md)。
+配置专用 Redis 并在 `.env` 设置 `DURABLE_TASKS_ENABLED=true` 后，`./start.sh` 会一起启动任务服务。使用项目专用 Unix 套接字时，启动器也会按需启动本地 Redis。 [本地启动配置](docs/development.md#持久化任务进程) · [Phase 3 验收与运行手册](docs/phase3-acceptance.md)
 
 - [安装、初始化管理员与 Phase 1 验收](docs/phase1.md)
 - [页面配置个人 API Key 与模型](docs/model-configuration.md)

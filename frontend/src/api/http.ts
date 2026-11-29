@@ -61,7 +61,7 @@ http.interceptors.response.use(
       shared_config_private_key:
         "旧共享配置请保持环境变量凭据，个人 API Key 请新增配置。",
       durable_tasks_disabled:
-        "当前服务未启用持久化任务。本地开发时，请启动专用 Redis，再用 ./start.sh --with-tasks 重启服务。",
+        "当前服务未启用持久化任务。本地开发可在 .env 中设置 DURABLE_TASKS_ENABLED=true，再用 ./start.sh 重启。",
       task_submissions_paused: "任务提交与手动重试已暂停。",
       revision_conflict: "工作空间配置已更新，请刷新后重试。",
       skill_conflict: "该技能标识已存在或被系统保留，请使用其他标识。",

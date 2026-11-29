@@ -2,9 +2,11 @@
 
 import importlib.util
 import os
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -23,6 +25,15 @@ def launcher(monkeypatch, tmp_path):
     monkeypatch.setattr(dev, "check_environment", lambda: (sys.executable, "npm"))
     monkeypatch.setattr(dev, "check_ports", lambda _: None)
     monkeypatch.setattr(dev, "healthy", lambda *_: True)
+    monkeypatch.delenv("DURABLE_TASKS_ENABLED", raising=False)
+    monkeypatch.setattr(
+        dev,
+        "task_launch_settings",
+        lambda _python, env, _socket: (
+            env.get("DURABLE_TASKS_ENABLED") == "true",
+            False,
+        ),
+    )
     launcher = dev.Supervisor(18000, 15173, reload=True)
     original_launch = launcher.launch
     commands = []
@@ -87,9 +98,13 @@ def test_start_stop_controls_only_owned_processes_and_aligns_proxy(launcher):
     dev.stop(supervisor.directory)  # Idempotent stop with no active instance.
 
 
-def test_task_mode_starts_and_stops_separate_processes(launcher):
+@pytest.mark.parametrize("explicit", [False, True])
+def test_task_mode_starts_and_stops_separate_processes(launcher, monkeypatch, explicit):
     supervisor, commands = launcher
-    supervisor.with_tasks = True
+    if explicit:
+        supervisor.with_tasks = True
+    else:
+        monkeypatch.setenv("DURABLE_TASKS_ENABLED", "true")
     thread, errors = start_thread(supervisor)
     try:
         wait_for(lambda: len(supervisor.children) == 4)
@@ -110,6 +125,129 @@ def test_task_mode_starts_and_stops_separate_processes(launcher):
         thread.join(5)
     assert not errors
     assert all(child.poll() is not None for _, child in supervisor.children)
+
+
+def test_tasks_can_be_disabled_for_one_launch(launcher, monkeypatch):
+    supervisor, commands = launcher
+    monkeypatch.setenv("DURABLE_TASKS_ENABLED", "true")
+    supervisor.with_tasks = False
+    thread, errors = start_thread(supervisor)
+    try:
+        wait_for(lambda: len(supervisor.children) == 2)
+        assert [name for name, _, _ in commands] == ["backend", "frontend"]
+        assert commands[0][2]["DURABLE_TASKS_ENABLED"] == "false"
+    finally:
+        supervisor.stopping.set()
+        thread.join(5)
+    assert not errors
+
+
+def test_configured_project_redis_starts_before_back_end(launcher, monkeypatch):
+    supervisor, commands = launcher
+    monkeypatch.setattr(dev, "task_launch_settings", lambda *_: (True, True))
+    launches = []
+
+    def prepare(path, env):
+        assert commands == []
+        launches.append((path, env["TASK_REDIS_URL"]))
+        return True
+
+    monkeypatch.setattr(supervisor, "prepare_redis", prepare)
+    thread, errors = start_thread(supervisor)
+    try:
+        wait_for(lambda: len(supervisor.children) == 4)
+        path = supervisor.directory / "redis/redis.sock"
+        assert launches == [(path, f"unix://{path}")]
+        assert [name for name, _, _ in commands] == [
+            "backend",
+            "task-relay",
+            "task-worker",
+            "frontend",
+        ]
+        assert all(
+            command[2]["TASK_REDIS_URL"] == launches[0][1] for command in commands[:3]
+        )
+    finally:
+        supervisor.stopping.set()
+        thread.join(5)
+    assert not errors
+
+
+@pytest.mark.parametrize(
+    "enabled, url, expected",
+    [
+        ("true", "unix:///tmp/AgentCore/redis.sock", [True, True]),
+        ("true", "unix:///tmp/AgentCore/redis.sock?db=1", [True, False]),
+        ("true", "redis://127.0.0.1:6379/0", [True, False]),
+        ("false", "unix:///tmp/AgentCore/redis.sock", [False, False]),
+    ],
+)
+def test_task_launch_settings_uses_backend_flag_and_exact_project_socket(
+    enabled, url, expected
+):
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(ROOT / "backend"),
+        "DURABLE_TASKS_ENABLED": enabled,
+        "TASK_REDIS_URL": url,
+    }
+    assert (
+        dev.task_launch_settings(sys.executable, env, Path("/tmp/AgentCore/redis.sock"))
+        == expected
+    )
+
+
+def test_redis_setup_does_not_replace_non_socket_files(tmp_path):
+    path = tmp_path / "redis.sock"
+    path.write_text("leave this file in place")
+    with pytest.raises(RuntimeError, match="其他文件占用"):
+        dev.Supervisor().prepare_redis(path, os.environ)
+    assert path.read_text() == "leave this file in place"
+
+
+@pytest.mark.skipif(
+    os.environ.get("AGENTCORE_REDIS_TEST") != "1",
+    reason="Requires a Redis test executable",
+)
+def test_managed_redis_cold_start_persistence_and_reuse():
+    from redis import Redis
+
+    executable = os.environ.get("AGENTCORE_REDIS_SERVER") or shutil.which(
+        "redis-server"
+    )
+    assert executable
+    with tempfile.TemporaryDirectory(prefix="ac-dev-redis-", dir="/tmp") as directory:
+        base = Path(directory)
+        path = base / "redis/redis.sock"
+        path.parent.mkdir(mode=0o700)
+        (path.parent / "redis-server").symlink_to(Path(executable).resolve())
+        # A stale socket may be left after an abrupt stop.
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        assert dev.redis_socket_status(path) == "absent"
+
+        owned = dev.Supervisor()
+        reused = dev.Supervisor()
+        owned.directory = reused.directory = base
+        try:
+            assert owned.prepare_redis(path, os.environ)
+            assert reused.prepare_redis(path, os.environ)
+            assert not reused.children
+            reused.cleanup()
+            with Redis(unix_socket_path=str(path)) as client:
+                assert client.ping() and client.set("launcher:test", "saved")
+        finally:
+            owned.cleanup()
+        assert dev.redis_socket_status(path) == "absent"
+
+        restarted = dev.Supervisor()
+        restarted.directory = base
+        try:
+            assert restarted.prepare_redis(path, os.environ)
+            with Redis(unix_socket_path=str(path)) as client:
+                assert client.get("launcher:test") == b"saved"
+        finally:
+            restarted.cleanup()
 
 
 def test_duplicate_start_cannot_clean_up_another_instance(launcher):

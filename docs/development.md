@@ -51,7 +51,7 @@
 - 日志追加保存，权限为 0600，整个 `.local/` 被 Git 忽略。
 - 每个服务最多等待 45 秒启动，前端就绪后额外验证 `/health` 代理。
 - 启动中失败或某个服务异常退出时，启动器清理本次启动的其他服务，返回非零退出码。
-- 停止优先发送 SIGTERM，等待最多 10 秒；必要时清理仍留在本次进程组的子进程，包括 npm/Vite 或后端重载进程。
+- 停止时先关闭应用进程，再关闭由启动器启动的 Redis。每个阶段先发送 SIGTERM 并等待最多 10 秒，必要时清理仍留在本次进程组的子进程。
 - 重复启动由文件锁拦截；正常退出后清除实例状态。
 
 可另开终端查看日志：
@@ -92,7 +92,11 @@ Task 2.12 的验收迁移头为 `0005_loop_stop_reason`，当前项目使用 `00
 
 ## 持久化任务进程
 
-`./start.sh --with-tasks` 在原有 FastAPI、Vite 之外启动独立 Relay 和 Worker，并为该次 API 启用任务入口。使用已迁移到 `0006_durable_tasks` 的 MySQL 和专用 Redis。启动器使用现有进程组机制，`./stop.sh` 同时停止本次启动的进程。
+在 `.env` 中设置 `DURABLE_TASKS_ENABLED=true` 后，`./start.sh` 和 `start.command` 会一起启动 FastAPI、Vite、Relay 和 Worker。仍可用 `--with-tasks` 或 `--without-tasks` 覆盖单次启动。任务模式需要已迁移到 `0006_durable_tasks` 的 MySQL。
+
+本地只需安装一次 `redis-server`。将 `.env` 的 `TASK_REDIS_URL` 设为项目专用的 Unix 套接字，例如 `unix:///绝对路径/AgentCore/.local/dev/redis/redis.sock`。启动器会先尝试复用该套接字上的 Redis，找不到时使用 `.local/dev/redis/redis-server` 或 `PATH` 上的 `redis-server` 启动，等待 PING 成功后再启动应用。由启动器启动的 Redis 只监听该套接字，使用 `.local/dev/redis/` 保存队列，日志在 `.local/dev/redis.log`。`./stop.sh` 会在应用进程退出后停止本次启动的 Redis。
+
+如果 `TASK_REDIS_URL` 指向另外的 Redis 服务，由该服务的管理方式负责启动和停止。启动器复用已经运行的项目 Redis 时，该进程也由原管理方式负责停止。
 
 部署或单独调试时，三类进程可独立运行。使用同一个数据库、队列名和环境配置，Redis 断开时 API 仍能持久提交。任务请求、独立启动方式和故障注入见 [Task 3.3 验收记录](phase3-task3.3.md)。
 

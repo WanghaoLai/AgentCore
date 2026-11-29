@@ -140,8 +140,8 @@ it("shows startup instructions for explicitly disabled tasks and clears them on 
     .mockResolvedValueOnce({ items: [], next_cursor: null });
   await store.loadList();
   expect(store.listUnavailable).toBe(true);
-  expect(store.listError).toContain("Redis");
-  expect(store.listError).toContain("./start.sh --with-tasks");
+  expect(store.listError).toContain("DURABLE_TASKS_ENABLED=true");
+  expect(store.listError).toContain("./start.sh");
   await store.loadList();
   expect(store.listUnavailable).toBe(false);
   expect(store.listError).toBe("");

@@ -64,8 +64,8 @@ def test_admin_instructions_use_current_migration_and_defaults():
     for field in ("durable_tasks_enabled", "observability_enabled"):
         value = str(Settings.model_fields[field].default).lower()
         assert f"`{field.upper()}={value}`" in guide
-    task_start = "./start.sh --with-tasks"
-    assert task_start in guide
+    assert "`DURABLE_TASKS_ENABLED=true`" in guide
+    assert "用 `./start.sh` 启动前端、API、Relay 和 Worker" in guide
     assert '"--with-tasks"' in (ROOT / "scripts/dev.py").read_text()
 
 

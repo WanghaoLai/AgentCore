@@ -8,11 +8,13 @@ import os
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,6 +68,61 @@ def check_environment():
     return str(python), npm
 
 
+def task_launch_settings(python, env, redis_socket):
+    probe = """\
+import json
+import sys
+from urllib.parse import unquote, urlsplit
+
+from app.settings import Settings, load_project_environment
+
+load_project_environment()
+settings = Settings()
+local_redis = False
+if settings.durable_tasks_enabled:
+    url = urlsplit(settings.task_redis_url.get_secret_value())
+    local_redis = (
+        url.scheme == 'unix' and not (url.netloc or url.query or url.fragment)
+        and unquote(url.path) == sys.argv[1]
+    )
+print(json.dumps([settings.durable_tasks_enabled, local_redis]))
+"""
+    result = subprocess.run(
+        [python, "-c", probe, str(redis_socket)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode:
+        raise RuntimeError("后端配置无效，请检查 .env 中的任务与执行治理配置。")
+    try:
+        return json.loads(result.stdout)
+    except ValueError:
+        raise RuntimeError("无法读取后端任务配置。") from None
+
+
+def redis_socket_status(path):
+    try:
+        if not stat.S_ISSOCK(path.lstat().st_mode):
+            raise RuntimeError(f"Redis 路径已被其他文件占用：{path}")
+        with socket.socket(socket.AF_UNIX) as connection:
+            connection.settimeout(0.5)
+            connection.connect(str(path))
+            connection.sendall(b"*1\r\n$4\r\nPING\r\n")
+            with connection.makefile("rb") as response:
+                reply = response.readline(64)
+    except (FileNotFoundError, ConnectionRefusedError):
+        return "absent"
+    except OSError:
+        raise RuntimeError(f"无法连接本地 Redis 套接字：{path}") from None
+    if reply == b"+PONG\r\n":
+        return "ready"
+    if reply.startswith(b"-LOADING "):
+        return "loading"
+    raise RuntimeError(f"Redis 套接字未响应 PING：{path}")
+
+
 def check_ports(ports):
     if len(set(ports)) != len(ports):
         raise RuntimeError("前后端端口不能相同。")
@@ -101,7 +158,7 @@ def healthy(port, path):
 
 class Supervisor:
     def __init__(
-        self, backend_port=8000, frontend_port=5173, *, reload=False, with_tasks=False
+        self, backend_port=8000, frontend_port=5173, *, reload=False, with_tasks=None
     ):
         self.backend_port, self.frontend_port = backend_port, frontend_port
         self.reload = reload
@@ -147,26 +204,86 @@ class Supervisor:
             self.stopping.wait(0.2)
         raise RuntimeError("等待服务就绪超时，请查看 .local/dev/ 中对应日志。")
 
-    def cleanup(self):
+    def prepare_redis(self, path, env):
+        directory = path.parent
+        if directory.is_symlink():
+            raise RuntimeError(f"本地 Redis 目录不能是符号链接：{directory}")
+        status = redis_socket_status(path)
+        if status == "ready":
+            print("正在复用已运行的本地 Redis。", flush=True)
+            return True
+        child = None
+        if status == "absent":
+            executable = directory / "redis-server"
+            if not executable.is_file() or not os.access(executable, os.X_OK):
+                executable = shutil.which("redis-server")
+            if not executable:
+                raise RuntimeError(
+                    "缺少 redis-server，请先安装 Redis，或配置已运行的专用 Redis。"
+                )
+            directory.mkdir(mode=0o700, exist_ok=True)
+            print(
+                f"正在启动本地 Redis… 日志：{self.directory / 'redis.log'}", flush=True
+            )
+            child = self.launch(
+                "redis",
+                [
+                    str(executable),
+                    "--port",
+                    "0",
+                    "--unixsocket",
+                    str(path),
+                    "--unixsocketperm",
+                    "600",
+                    "--dir",
+                    ".",
+                    "--appendonly",
+                    "yes",
+                    "--daemonize",
+                    "no",
+                ],
+                cwd=directory,
+                env=env,
+            )
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            if self.requested_stop():
+                return False
+            if child is not None and child.poll() is not None:
+                break
+            if redis_socket_status(path) == "ready":
+                return True
+            self.stopping.wait(0.1)
+        raise RuntimeError(
+            "本地 Redis 未就绪，请检查 .local/dev/redis.log 和 Redis 套接字。"
+        )
+
+    @staticmethod
+    def stop_processes(children):
         # Signal only the process groups created by this supervisor, never port owners or PID files.
-        for _, child in self.children:
+        for child in children:
             try:
                 os.killpg(child.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
         deadline = time.monotonic() + 10
-        for _, child in self.children:
+        for child in children:
             try:
                 child.wait(timeout=max(0.01, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 pass
         # Reloaders/npm may exit before their child. Ensure the entire owned group is gone.
-        for _, child in self.children:
+        for child in children:
             try:
                 os.killpg(child.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             child.wait()
+
+    def cleanup(self):
+        # The Worker can use Redis while closing its queue connection.
+        self.stop_processes([child for name, child in self.children if name != "redis"])
+        self.stop_processes([child for name, child in self.children if name == "redis"])
         for log in self.logs:
             log.close()
         for name in ("state.json", "stop.json"):
@@ -195,8 +312,17 @@ class Supervisor:
                     "PYTHONPATH": str(ROOT / "backend"),
                     "PYTHONUNBUFFERED": "1",
                 }
-                if self.with_tasks:
-                    backend_env["DURABLE_TASKS_ENABLED"] = "true"
+                if self.with_tasks is not None:
+                    backend_env["DURABLE_TASKS_ENABLED"] = str(self.with_tasks).lower()
+                redis_socket = self.directory / "redis" / "redis.sock"
+                with_tasks, manage_redis = task_launch_settings(
+                    python, backend_env, redis_socket
+                )
+                backend_env["DURABLE_TASKS_ENABLED"] = str(with_tasks).lower()
+                if manage_redis:
+                    backend_env["TASK_REDIS_URL"] = f"unix://{quote(str(redis_socket))}"
+                    if not self.prepare_redis(redis_socket, backend_env):
+                        return
                 command = [
                     python,
                     "-m",
@@ -216,7 +342,8 @@ class Supervisor:
                 backend = self.launch("backend", command, cwd=ROOT, env=backend_env)
                 if not self.ready(backend, self.backend_port, "/health"):
                     return
-                if self.with_tasks:
+                if with_tasks:
+                    print("正在启动任务 Relay 和 Worker…", flush=True)
                     for name, module in (
                         ("task-relay", "dispatch"),
                         ("task-worker", "worker"),
@@ -281,10 +408,10 @@ def stop(directory):
         raise RuntimeError("实例正在初始化，请稍后再次停止或在启动终端按 Ctrl+C。")
     # A nonce-scoped request avoids sending signals to unrelated/reused PIDs.
     write_json(directory / "stop.json", {"instance": state["instance"]})
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         if read_json(directory / "state.json").get("instance") != state["instance"]:
-            print("前后端已停止。")
+            print("本次启动的服务已停止。")
             return
         time.sleep(0.2)
     raise RuntimeError("停止超时，请在原启动终端检查状态；未终止其他进程。")
@@ -310,11 +437,19 @@ def main():
     start_parser.add_argument(
         "--reload", action="store_true", help="启用后端代码热重载"
     )
-    start_parser.add_argument(
+    task_mode = start_parser.add_mutually_exclusive_group()
+    task_mode.add_argument(
         "--with-tasks",
         action="store_true",
         help="启用任务 API 并启动独立 Relay 和 Worker",
     )
+    task_mode.add_argument(
+        "--without-tasks",
+        dest="with_tasks",
+        action="store_false",
+        help="仅启动前后端，覆盖本次持久化任务开关",
+    )
+    start_parser.set_defaults(with_tasks=None)
     commands.add_parser("stop", help="停止当前项目的一键启动实例")
     args = parser.parse_args()
     try:
