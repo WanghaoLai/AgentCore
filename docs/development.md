@@ -84,7 +84,7 @@ bash -n start.sh stop.sh start.command stop.command
 
 Phase 2 的当前根运行、只读知识 MCP 和业务 Skill 按 [阶段验收说明](phase2-acceptance.md) 配置与复验。持久 HARNESS 默认关闭；管理员修改服务端 `.env` 后重启生效，前端只能查看服务端生效状态。MCP/Skill 由有权限的角色在“能力与技能”页面登记、发布和选择，下一 run 冻结配置；页面选择不能覆盖预算或授权真实子 Agent。
 
-先确认数据库迁移版本为 `0005_loop_stop_reason`；Task 2.12 没有新迁移，也不自动升级或重置业务库。运行清理超时后，worker 按所有权隔离并拒绝新准入；停止服务、排查实际资源后重新启动，不通过热切 Harness 开关规避隔离。重启对正在执行任务的中断沿既有终态恢复流程处理，不是持久执行恢复。
+Task 2.12 的验收迁移头为 `0005_loop_stop_reason`，当前项目使用 `0006_durable_tasks`。运行清理超时后，Worker 按所有权隔离并拒绝新准入。旧聊天中断沿会话恢复流程处理，持久任务由 Relay 按 MySQL 租约、Checkpoint 和工具凭据处理。
 
 阶段复验必须启用 MySQL 与浏览器测试开关，避免默认 skip 冒充完整验收；脚本、命令、证据与未测试的远端能力统一见上述报告。观测仍复用 [Langfuse 启动配置](observability.md)，不添加第二套 Tracer 或自动远端发布。
 
@@ -101,3 +101,5 @@ Relay 使用与 API、Worker 一致的 `AUTH_SECRET`、`CREDENTIAL_ENCRYPTION_KE
 新版任务可使用 Agent 已选中的内置知识库 `search`、`get_document`，API、Relay 和 Worker 需读取同一租户 MCP 配置及目录内容。中断后的凭据可从任务详情和 SSE 查询，满足只读重试约束时可调用 `POST /api/v1/tasks/{task_id}/retry`。 [Task 3.7 工具凭据与验收](phase3-task3.7.md)
 
 启用持久化任务后，从侧栏进入任务中心。执行详情可查看各次 Run、工具凭据和 Langfuse Trace ID。浏览器刷新或重新登录后可继续查看同一个任务。 [Task 3.8 操作与验收](phase3-task3.8.md)
+
+进行故障演练、排空、Redis 队列重建以及应用回滚时，参照 [Phase 3 验收与运行手册](phase3-acceptance.md)。暂停新任务使用 `TASK_SUBMISSIONS_PAUSED=true`。已有任务的 Worker 执行、查看和取消继续可用。

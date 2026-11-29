@@ -10,13 +10,19 @@ from app.auth import require_write
 from app.db.schema import Message
 from app.db.task_schema import Task, TaskRun
 from app.tasks.repository import RunTarget, TaskRepository
-from app.tasks.service import execution_request, owned_task, project_action
+from app.tasks.service import (
+    execution_request,
+    owned_task,
+    project_action,
+    require_task_admission,
+)
 from app.tasks.state import TaskAction, TaskConflict, TaskReason
 
 
 class TaskRecovery:
     def __init__(self, settings, vault, signing_key):
         self.queue_timeout = timedelta(seconds=settings.task_queue_timeout_s)
+        self.submissions_paused = settings.task_submissions_paused
         self.execution_request = partial(
             execution_request, settings=settings, vault=vault, signing_key=signing_key
         )
@@ -52,6 +58,8 @@ class TaskRecovery:
         if previous_id != run_id:
             raise HTTPException(409, "Task execution has changed")
         already_retried = generation < task.current_generation
+        if not already_retried:
+            require_task_admission(self.submissions_paused)
         try:
             successor = await TaskRepository(db).retry(
                 RunTarget(task.tenant_id, task.id, generation),

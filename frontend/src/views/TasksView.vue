@@ -33,6 +33,13 @@ const dialog = ref(false),
   submitting = ref(false),
   submitError = ref("");
 let previous: { agentId: string; message: string; key: string } | undefined;
+const canSubmit = computed(
+  () =>
+    auth.mode === "api" &&
+    auth.canConfigure &&
+    !tasks.listUnavailable &&
+    !tasks.submissionsPaused,
+);
 
 watch(
   [filter, () => auth.mode],
@@ -43,6 +50,7 @@ watch(
 );
 
 function create() {
+  if (!canSubmit.value) return;
   if (!agents.value.some((agent) => agent.id === agentId.value))
     agentId.value = agents.value[0]?.id ?? "";
   submitError.value = "";
@@ -81,11 +89,13 @@ async function submit() {
   } catch (error) {
     if (auth.user !== identity) return;
     submitError.value =
-      error instanceof HttpError && error.status === 403
-        ? "当前角色没有提交任务的权限。"
-        : error instanceof HttpError && error.status === 409
-          ? "Agent 配置或任务提交发生冲突，请核对后重试。"
-          : "提交未确认，可以保留当前内容重试。";
+      error instanceof HttpError && error.code === "task_submissions_paused"
+        ? error.message
+        : error instanceof HttpError && error.status === 403
+          ? "当前角色没有提交任务的权限。"
+          : error instanceof HttpError && error.status === 409
+            ? "Agent 配置或任务提交发生冲突，请核对后重试。"
+            : "提交未确认，可以保留当前内容重试。";
   } finally {
     submitting.value = false;
   }
@@ -104,13 +114,7 @@ async function submit() {
         @click="tasks.loadList(filter || undefined)"
         >刷新</el-button
       >
-      <el-button
-        v-if="
-          auth.mode === 'api' && auth.canConfigure && !tasks.listUnavailable
-        "
-        type="primary"
-        :icon="Plus"
-        @click="create"
+      <el-button v-if="canSubmit" type="primary" :icon="Plus" @click="create"
         >新建任务</el-button
       >
     </PageHeading>
@@ -131,6 +135,14 @@ async function submit() {
           </select>
         </label>
       </div>
+
+      <p
+        v-if="auth.mode === 'api' && tasks.submissionsPaused"
+        class="task-list-note"
+        role="status"
+      >
+        任务提交与手动重试已暂停。仍可查看和取消已有任务。
+      </p>
 
       <p v-if="auth.mode === 'demo'" class="task-list-note">
         登录接口模式后可提交和查看后台任务。
@@ -153,7 +165,7 @@ async function submit() {
         <ListTodo :size="22" />
         <p>{{ filter ? "没有符合状态的任务" : "还没有后台任务" }}</p>
         <el-button
-          v-if="!filter && auth.canConfigure"
+          v-if="!filter && canSubmit"
           text
           type="primary"
           @click="create"

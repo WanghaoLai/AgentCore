@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     langfuse_secret_key: SecretStr = SecretStr("")
     langfuse_base_url: str = "http://localhost:3000"
     durable_tasks_enabled: bool = False
+    task_submissions_paused: bool = False
     task_redis_url: SecretStr = SecretStr("redis://127.0.0.1:6379/0")
     task_queue_name: str = Field(
         default="agentcore:tasks:v1", pattern=r"^[a-zA-Z0-9:_-]{1,80}$"

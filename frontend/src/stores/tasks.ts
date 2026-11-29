@@ -22,6 +22,7 @@ const terminal = new Set<TaskStatus>([
 
 function taskError(error: unknown, denied: string, fallback: string) {
   if (error instanceof HttpError) {
+    if (error.code === "task_submissions_paused") return error.message;
     if (error.status === 403) return "当前角色没有执行该操作的权限。";
     if (error.status === 404) return denied;
     if (error.status === 401) return "登录已过期，请重新登录。";
@@ -35,6 +36,7 @@ export const useTasksStore = defineStore("tasks", () => {
   const listLoading = ref(false);
   const listError = ref("");
   const listUnavailable = ref(false);
+  const submissionsPaused = ref(false);
   let listRequest: AbortController | undefined;
 
   const detail = ref<TaskDetail | null>(null);
@@ -70,6 +72,7 @@ export const useTasksStore = defineStore("tasks", () => {
       );
       if (request.signal.aborted) return;
       listUnavailable.value = false;
+      submissionsPaused.value = page.submissions_paused === true;
       items.value = [...items.value, ...page.items];
       nextCursor.value = page.next_cursor;
     } catch (error) {
@@ -269,6 +272,7 @@ export const useTasksStore = defineStore("tasks", () => {
     listLoading.value = false;
     listError.value = "";
     listUnavailable.value = false;
+    submissionsPaused.value = false;
     closeDetail();
   }
 
@@ -278,6 +282,7 @@ export const useTasksStore = defineStore("tasks", () => {
     listLoading,
     listError,
     listUnavailable,
+    submissionsPaused,
     loadList,
     detail,
     messages,

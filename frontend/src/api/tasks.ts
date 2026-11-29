@@ -12,10 +12,11 @@ export async function listTasks(
   signal: AbortSignal,
 ) {
   return (
-    await http.get<{ items: TaskSummary[]; next_cursor: string | null }>(
-      "/tasks",
-      { params, signal },
-    )
+    await http.get<{
+      items: TaskSummary[];
+      next_cursor: string | null;
+      submissions_paused?: boolean;
+    }>("/tasks", { params, signal })
   ).data;
 }
 

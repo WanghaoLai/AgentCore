@@ -130,6 +130,27 @@ it("reports a disabled task service and clears that state after a successful ref
   expect(store.listUnavailable).toBe(false);
 });
 
+it("keeps the task list readable during an admission pause", async () => {
+  const store = useTasksStore();
+  vi.mocked(listTasks)
+    .mockResolvedValueOnce({
+      items: [detail("running")],
+      next_cursor: null,
+      submissions_paused: true,
+    })
+    .mockResolvedValueOnce({
+      items: [],
+      next_cursor: null,
+      submissions_paused: false,
+    });
+  await store.loadList();
+  expect(store.submissionsPaused).toBe(true);
+  expect(store.listUnavailable).toBe(false);
+  expect(store.items[0]?.status).toBe("running");
+  await store.loadList();
+  expect(store.submissionsPaused).toBe(false);
+});
+
 it("ignores output from an old run and hydrates a committed result after SSE", async () => {
   const store = useTasksStore();
   vi.mocked(getTask)

@@ -25,6 +25,7 @@ export class HttpError extends Error {
   constructor(
     message: string,
     readonly status?: number,
+    readonly code?: string,
   ) {
     super(message);
   }
@@ -59,12 +60,13 @@ http.interceptors.response.use(
         "服务商或地址已改变，请重新输入对应的 API Key。",
       shared_config_private_key:
         "旧共享配置请保持环境变量凭据，个人 API Key 请新增配置。",
+      task_submissions_paused: "任务提交与手动重试已暂停。",
     };
     const code = axios.isAxiosError(error)
       ? error.response?.data?.detail?.code
       : undefined;
     if (typeof code === "string" && Object.hasOwn(messages, code))
-      return Promise.reject(new HttpError(messages[code], status));
+      return Promise.reject(new HttpError(messages[code], status, code));
     // Never surface backend error bodies, tracebacks or credential-bearing details.
     return Promise.reject(
       new HttpError(

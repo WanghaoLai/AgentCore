@@ -76,20 +76,24 @@ async def list_owned(
     status: TaskStatus | None = None,
     cursor: UUID | None = None,
 ):
-    task_settings(request)
+    settings = task_settings(request)
     response.headers["Cache-Control"] = "no-store"
-    return await list_tasks(
+    result = await list_tasks(
         db, identity, limit=limit, cursor=str(cursor) if cursor else None, status=status
     )
+    return {**result, "submissions_paused": settings.task_submissions_paused}
 
 
 @router.get("/{task_id}")
 async def detail(
     task_id: UUID, request: Request, response: Response, identity: CurrentUser, db: DB
 ):
-    task_settings(request)
+    settings = task_settings(request)
     response.headers["Cache-Control"] = "no-store"
-    return await task_detail(db, identity, str(task_id))
+    result = await task_detail(db, identity, str(task_id))
+    if settings.task_submissions_paused:
+        result["retry_available"] = False
+    return result
 
 
 @router.post("/{task_id}/cancel")

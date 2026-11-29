@@ -97,6 +97,15 @@ async def _existing(db, identity, idempotency_key, digest):
     return task
 
 
+def require_task_admission(paused):
+    if paused:
+        raise HTTPException(
+            503,
+            {"code": "task_submissions_paused"},
+            headers={"Cache-Control": "no-store"},
+        )
+
+
 async def submit_task(
     db, identity, payload, idempotency_key, *, settings, vault, signing_key, secrets
 ):
@@ -113,6 +122,7 @@ async def submit_task(
     existing = await _existing(db, identity, idempotency_key, digest)
     if existing is not None:
         return existing
+    require_task_admission(settings.task_submissions_paused)
 
     from app.harness.managers import MCPConfigError
 
