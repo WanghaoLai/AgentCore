@@ -35,23 +35,33 @@ class RuntimeLocation:
     source: Path
 
 
+def runtime_parts(
+    tenant_id, agent_id, user_id, *, session_id=None, task_id=None, run_id=None
+):
+    owner = ["user", user_id] if user_id else ["anonymous", session_id]
+    namespace = storage_key([tenant_id, agent_id, *owner])
+    if task_id is None:
+        return "runtimes", "private-v1", namespace
+    if not user_id:
+        raise ValueError("Durable execution requires a resolved owner")
+    return "runtimes", "durable-v1", storage_key([namespace, task_id, run_id])
+
+
 def runtime_location(data_dir: Path, request) -> RuntimeLocation:
     config = request.config
     if config is None:
         raise ValueError("Agent configuration is required")
-    owner = (
-        ["user", request.user_id]
-        if request.user_id
-        else ["anonymous", request.session_id]
+    instance = private_directory(
+        data_dir,
+        *runtime_parts(
+            config.tenant_id,
+            config.agent_id,
+            request.user_id,
+            session_id=request.session_id,
+            task_id=request.task_id,
+            run_id=request.run_id,
+        ),
     )
-    namespace = storage_key([config.tenant_id, config.agent_id, *owner])
-    if request.task_id is None:
-        instance = private_directory(data_dir, "runtimes", "private-v1", namespace)
-    else:
-        if request.user_id is None:
-            raise ValueError("Durable execution requires a resolved owner")
-        run_namespace = storage_key([namespace, request.task_id, request.run_id])
-        instance = private_directory(data_dir, "runtimes", "durable-v1", run_namespace)
     workspace = private_directory(instance, "workspace")
     private_directory(instance, "sessions")
     # Existing operator-managed entries may not redirect native reads/writes to

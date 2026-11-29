@@ -183,7 +183,7 @@ async def test_submit_is_atomic_idempotent_and_scoped(task_platform):
             assert (
                 await db.get(ChatSession, body["session_id"])
             ).execution_mode == "durable"
-        await recover_interrupted(platform.sessions)
+        await recover_interrupted(platform.sessions, platform.settings.data_dir)
         messages = await platform.client.get(
             f"/api/v1/sessions/{body['session_id']}/messages",
             headers=platform.headers["owner"],

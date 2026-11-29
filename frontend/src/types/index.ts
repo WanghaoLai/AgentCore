@@ -112,6 +112,7 @@ export interface ChatSession {
   updatedAt: string;
   archived: boolean;
   starred: boolean;
+  deletionStatus?: "pending" | "failed";
   messages: ChatMessage[];
 }
 export type TaskStatus =

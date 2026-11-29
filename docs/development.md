@@ -86,13 +86,17 @@ bash -n start.sh stop.sh start.command stop.command
 
 `HARNESS.enabled` 默认关闭可选循环检测和上下文调优。工具准入、拒绝清单、调用上限、截止时间及清理隔离在两种配置下均生效。服务端配置修改后重启。MCP/Skill 由有权限的角色在“能力与技能”登记、发布和选择，下次运行按授权装配。升级前若曾通过 `enabled=false` 一并停用所选能力，请在能力目录解除选择或停用相应服务与 Skill。 [Phase 4.2 验收](phase4/Phase_4_2_Unified_Security_Governance.md)
 
-Task 2.12 的验收迁移头为 `0005_loop_stop_reason`，当前项目使用 `0006_durable_tasks`。运行清理超时后，Worker 按所有权隔离并拒绝新准入。旧聊天中断沿会话恢复流程处理，持久任务由 Relay 按 MySQL 租约、Checkpoint 和工具凭据处理。
+Task 2.12 的验收迁移头为 `0005_loop_stop_reason`，当前项目使用 `0007_session_lifecycle`。运行清理超时后，Worker 按所有权隔离并拒绝新准入。API 启动仅恢复已失去进程所有权的聊天，持久任务由 Relay 按 MySQL 租约、Checkpoint 和工具凭据处理。
 
 阶段复验必须启用 MySQL 与浏览器测试开关，避免默认 skip 冒充完整验收；脚本、命令、证据与未测试的远端能力统一见上述报告。观测仍复用 [Langfuse 启动配置](observability.md)，不添加第二套 Tracer 或自动远端发布。
 
+## 会话删除和存储检查
+
+升级到 `0007_session_lifecycle` 前，先排空并停止旧版 API、Relay 和 Worker，再按数据库运行手册备份与迁移。同一部署的 API 进程须共享可信本地数据目录和 MySQL。删除未完成时，所有者可从会话历史重试清理。`PYTHONPATH=backend .venv/bin/python -m app.tasks.inspection --storage-dry-run` 仅报告存储保留状态。 [Phase 4.3 验收](phase4/Phase_4_3_Data_Lifecycle_Management.md)
+
 ## 持久化任务进程
 
-在 `.env` 中设置 `DURABLE_TASKS_ENABLED=true` 后，`./start.sh` 和 `start.command` 会一起启动 FastAPI、Vite、Relay 和 Worker。仍可用 `--with-tasks` 或 `--without-tasks` 覆盖单次启动。任务模式需要已迁移到 `0006_durable_tasks` 的 MySQL。
+在 `.env` 中设置 `DURABLE_TASKS_ENABLED=true` 后，`./start.sh` 和 `start.command` 会一起启动 FastAPI、Vite、Relay 和 Worker。仍可用 `--with-tasks` 或 `--without-tasks` 覆盖单次启动。任务模式需要已迁移到 `0007_session_lifecycle` 的 MySQL。
 
 本地只需安装一次 `redis-server`。将 `.env` 的 `TASK_REDIS_URL` 设为项目专用的 Unix 套接字，例如 `unix:///绝对路径/AgentCore/.local/dev/redis/redis.sock`。启动器会先尝试复用该套接字上的 Redis，找不到时使用 `.local/dev/redis/redis-server` 或 `PATH` 上的 `redis-server` 启动，等待 PING 成功后再启动应用。由启动器启动的 Redis 只监听该套接字，使用 `.local/dev/redis/` 保存队列，日志在 `.local/dev/redis.log`。`./stop.sh` 会在应用进程退出后停止本次启动的 Redis。
 

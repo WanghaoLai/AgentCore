@@ -57,6 +57,7 @@ interface SessionDTO {
   updated_at: string;
   status: string;
   starred?: boolean;
+  deletion_status?: ChatSession["deletionStatus"];
 }
 export const mapUser = (u: UserDTO): AppUser => ({
   id: u.id,
@@ -126,6 +127,7 @@ const mapSession = (s: SessionDTO): ChatSession => ({
   updatedAt: s.updated_at,
   archived: s.status === "archived",
   starred: s.starred || false,
+  ...(s.deletion_status ? { deletionStatus: s.deletion_status } : {}),
   messages: [],
 });
 export const authApi = {
@@ -230,7 +232,10 @@ export const sessionApi = {
     });
   },
   async remove(id: string) {
-    await http.delete(`/sessions/${id}`);
+    const response = await http.delete<{ status: "pending" | "failed" }>(
+      `/sessions/${id}`,
+    );
+    return response.status === 202 ? response.data.status : "completed";
   },
   async messages(
     id: string,

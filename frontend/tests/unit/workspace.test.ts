@@ -70,6 +70,29 @@ describe("workspace and relationship management", () => {
     await store.selectSession(old);
     expect(store.activeSession?.title).toBe("项目架构分析");
   });
+  it("keeps a failed deletion visible but blocks the conversation until retry succeeds", async () => {
+    const store = await initialized();
+    const id = store.activeId;
+    const auth = useAuthStore();
+    auth.mode = "api";
+    const request = vi
+      .spyOn(sessionApi, "remove")
+      .mockResolvedValueOnce("failed")
+      .mockResolvedValueOnce("completed");
+    try {
+      expect(await store.removeSession(id)).toBe("failed");
+      expect(store.sessions.find((row) => row.id === id)).toMatchObject({
+        deletionStatus: "failed",
+        messages: [],
+      });
+      expect(store.recentSessions.some((row) => row.id === id)).toBe(false);
+      await expect(store.selectSession(id)).rejects.toThrow("会话正在删除");
+      expect(await store.removeSession(id)).toBe("completed");
+      expect(store.sessions.some((row) => row.id === id)).toBe(false);
+    } finally {
+      request.mockRestore();
+    }
+  });
   it("rejects duplicate names and disabled model relations", async () => {
     const store = await initialized();
     const { id, updatedAt, ...agent } = store.agents[0]!;

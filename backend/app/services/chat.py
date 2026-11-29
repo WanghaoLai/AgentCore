@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import os
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -10,6 +12,14 @@ from sqlalchemy import func, select, update
 from app.api.contracts import ChatRequest
 from app.auth import DB, CurrentUser, require_write
 from app.db.schema import ChatSession, Message
+from app.db.session_lifecycle import SessionDeletion
+from app.harness.budget import BudgetLimitError
+from app.runtime.lifecycle_storage import (
+    ChatStorage,
+    StorageBusy,
+    StorageUnsafe,
+    quarantine_storage_lock,
+)
 from app.runtime.privacy import (
     TextRedactor,
     credential_values,
@@ -21,6 +31,9 @@ from app.runtime.types import HistoryMessage, RunEvent, RunRequest
 from app.services.credentials import model_secret
 from app.services.resources import commit, now, require_idle, resource
 from app.services.runtime_config import agent_runtime_config
+from app.services.session_lifecycle import require_session_available
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -30,6 +43,9 @@ class ChatRun:
     factory: object = None
     terminal: bool = False
     content: str = ""
+    storage: ChatStorage | None = None
+    session_lock: object = field(default=None, repr=False)
+    queue_timeout_s: float = 30.0
     _finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def finish(
@@ -82,11 +98,67 @@ class ChatRun:
 
     async def close(self):
         with anyio.CancelScope(shield=True):
-            await self.finish("cancelled")
+            try:
+                await self.finish("cancelled")
+            finally:
+                if self.session_lock is not None:
+                    self.session_lock.close()
+                    self.session_lock = None
+
+    @asynccontextmanager
+    async def _execution(self):
+        if self.storage is None:
+            yield
+            return
+        if self.terminal or self.session_lock is None or self.session_lock.closed:
+            raise BudgetLimitError("execution_failed")
+        try:
+            async with asyncio.timeout(self.queue_timeout_s):
+                while (lock := self.storage.workspace_lock()) is None:
+                    await asyncio.sleep(0.05)
+        except TimeoutError:
+            raise BudgetLimitError("queue_timeout") from None
+        except (OSError, StorageUnsafe):
+            raise BudgetLimitError("execution_failed") from None
+        was_quarantined = getattr(self.runtime, "quarantined", False)
+        try:
+            try:
+                self.storage.check_runtime_admission()
+            except (StorageBusy, StorageUnsafe, OSError):
+                raise BudgetLimitError("worker_unavailable") from None
+            if self.terminal or self.session_lock is None or self.session_lock.closed:
+                raise BudgetLimitError("execution_failed")
+            async with self.factory() as db:
+                current = await db.scalar(
+                    select(Message.id)
+                    .join(ChatSession, Message.session_id == ChatSession.id)
+                    .where(
+                        Message.tenant_id == self.request.config.tenant_id,
+                        Message.session_id == self.request.session_id,
+                        Message.run_id == self.request.run_id,
+                        Message.role == "assistant",
+                        Message.status == "streaming",
+                        ChatSession.user_id == self.request.user_id,
+                        ChatSession.execution_mode == "chat",
+                        ChatSession.status == "active",
+                        ~select(SessionDeletion.session_id)
+                        .where(SessionDeletion.session_id == ChatSession.id)
+                        .exists(),
+                    )
+                )
+            if current is None:
+                raise BudgetLimitError("execution_failed")
+            yield
+        finally:
+            if not was_quarantined and getattr(self.runtime, "quarantined", False):
+                quarantine_storage_lock(lock)
+            else:
+                lock.close()
 
     async def run(self):
         try:
-            result = await self.runtime.run(self.request)
+            async with self._execution():
+                result = await self.runtime.run(self.request)
             await self.finish(
                 "completed",
                 content=result.content,
@@ -106,30 +178,36 @@ class ChatRun:
             await self.close()
 
     async def stream(self, _request):
-        source = self.runtime.stream(self.request)
         try:
-            async for event in source:
-                if event.type == "text.delta":
-                    self.content += event.data.get("delta", "")
-                elif event.type == "run.completed":
-                    await self.finish(
-                        "completed",
-                        content=event.data.get("content", self.content),
-                        usage=event.data.get("usage"),
-                        stop_reason=event.data.get("stop_reason"),
-                    )
-                elif event.type == "run.failed":
-                    await self.finish("failed", error_code=event.data.get("code"))
-                yield event
+            async with self._execution():
+                source = self.runtime.stream(self.request)
+                try:
+                    async for event in source:
+                        if event.type == "text.delta":
+                            self.content += event.data.get("delta", "")
+                        elif event.type == "run.completed":
+                            await self.finish(
+                                "completed",
+                                content=event.data.get("content", self.content),
+                                usage=event.data.get("usage"),
+                                stop_reason=event.data.get("stop_reason"),
+                            )
+                        elif event.type == "run.failed":
+                            await self.finish(
+                                "failed", error_code=event.data.get("code")
+                            )
+                        yield event
+                finally:
+                    with anyio.CancelScope(shield=True):
+                        await source.aclose()
             if not self.terminal:
                 await self.finish("failed")
                 yield RunEvent.failed(self.request)
+        except BudgetLimitError as error:
+            await self.finish("failed", error_code=error.reason)
+            yield RunEvent.stopped(self.request, error.reason)
         finally:
-            with anyio.CancelScope(shield=True):
-                try:
-                    await source.aclose()
-                finally:
-                    await self.close()
+            await self.close()
 
 
 async def prepare_chat(
@@ -140,6 +218,7 @@ async def prepare_chat(
         session = await resource(
             db, ChatSession, payload.session_id, identity, lock=True
         )
+        await require_session_available(db, session)
         if payload.agent_id and str(payload.agent_id) != session.agent_id:
             raise HTTPException(409, "Session Agent cannot be changed")
     else:
@@ -225,27 +304,59 @@ async def prepare_chat(
     session.last_message_at = session.updated_at = now()
     if sequence == 1:
         session.title = visible[:80] or "新会话"
-    await commit(db)  # Release row lock before waiting on an external provider.
-    return ChatRun(request.app.state.runtime, run, request.app.state.db_sessions)
+    settings = request.app.state.settings
+    storage = ChatStorage.for_session(settings.data_dir, session)
+    try:
+        lock = storage.session_lock()
+    except (OSError, StorageUnsafe):
+        raise HTTPException(503, "Session storage is unavailable") from None
+    if lock is None:
+        raise HTTPException(409, "Session has an active run")
+    try:
+        await commit(db)  # Release row lock before waiting on an external provider.
+    except BaseException:
+        lock.close()
+        raise
+    return ChatRun(
+        request.app.state.runtime,
+        run,
+        request.app.state.db_sessions,
+        storage=storage,
+        session_lock=lock,
+        queue_timeout_s=settings.harness.queue_timeout_s,
+    )
 
 
-async def recover_interrupted(factory):
-    """Single-worker startup recovery after a process kill; don't leave permanent busy sessions."""
+async def recover_interrupted(factory, data_dir):
+    """Only recover chat runs whose cross-process ownership is gone."""
     async with factory() as db:
-        await db.execute(
-            update(Message)
-            .where(
-                Message.status == "streaming",
-                Message.session_id.in_(
-                    select(ChatSession.id).where(ChatSession.execution_mode == "chat")
-                ),
+        interrupted = (
+            await db.execute(
+                select(ChatSession, Message.id)
+                .join(Message, Message.session_id == ChatSession.id)
+                .where(
+                    ChatSession.execution_mode == "chat", Message.status == "streaming"
+                )
             )
-            .values(
-                status="failed",
-                error_code="server_shutdown",
-                stop_reason="server_shutdown",
-                finished_at=now(),
-                updated_at=now(),
-            )
-        )
-        await db.commit()
+        ).all()
+    for session, message_id in interrupted:
+        try:
+            lock = ChatStorage.for_session(data_dir, session).session_lock()
+        except (OSError, StorageUnsafe):
+            logger.warning("Session recovery could not verify its storage")
+            continue
+        if lock is None:
+            continue
+        with lock:
+            async with factory.begin() as db:
+                await db.execute(
+                    update(Message)
+                    .where(Message.id == message_id, Message.status == "streaming")
+                    .values(
+                        status="failed",
+                        error_code="server_shutdown",
+                        stop_reason="server_shutdown",
+                        finished_at=now(),
+                        updated_at=now(),
+                    )
+                )

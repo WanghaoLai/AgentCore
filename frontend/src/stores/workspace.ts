@@ -36,7 +36,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (expected !== generation) throw new Error("工作空间已切换，请重试。");
   }
   const activeSession = computed(() =>
-    sessions.value.find((s) => s.id === activeId.value),
+    sessions.value.find((s) => s.id === activeId.value && !s.deletionStatus),
   );
   const enabledAgents = computed(() =>
     agents.value.filter(
@@ -48,7 +48,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   );
   const recentSessions = computed(() =>
     sessions.value
-      .filter((s) => !s.archived)
+      .filter((s) => !s.archived && !s.deletionStatus)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 6),
   );
@@ -114,7 +114,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         models.value = modelList;
         sessions.value = sessionList;
       }
-      activeId.value = sessions.value.find((s) => !s.archived)?.id || "";
+      activeId.value =
+        sessions.value.find((s) => !s.archived && !s.deletionStatus)?.id || "";
       if (auth.mode === "api" && activeId.value) {
         const messages = await sessionApi.messages(activeId.value);
         if (current !== generation) return;
@@ -212,9 +213,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     const session = sessions.value.find((s) => s.id === id);
     if (!session) throw new Error("会话不存在。");
-    if (auth.mode === "api" && !session.messages.length)
-      session.messages = await sessionApi.messages(id);
+    if (session.deletionStatus) throw new Error("会话正在删除。");
+    const messages =
+      auth.mode === "api" && !session.messages.length
+        ? await sessionApi.messages(id)
+        : undefined;
     ensureCurrent(operationGeneration);
+    if (session.deletionStatus) throw new Error("会话正在删除。");
+    if (messages) session.messages = messages;
     activeId.value = id;
   }
   async function updateSession(
@@ -224,6 +230,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     const session = sessions.value.find((s) => s.id === id);
     if (!session) return;
+    if (session.deletionStatus) throw new Error("会话正在删除。");
     if (busySessionId.value === id && changes.archived)
       throw new Error("请先停止当前任务，再归档会话。");
     if (changes.title !== undefined) {
@@ -241,11 +248,21 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     if (busySessionId.value === id)
       throw new Error("请先停止当前任务，再删除会话。");
-    if (auth.mode === "api") await sessionApi.remove(id);
+    const status =
+      auth.mode === "api" ? await sessionApi.remove(id) : "completed";
     ensureCurrent(operationGeneration);
-    sessions.value = sessions.value.filter((s) => s.id !== id);
+    if (status === "completed") {
+      sessions.value = sessions.value.filter((s) => s.id !== id);
+    } else {
+      const session = sessions.value.find((s) => s.id === id);
+      if (session) {
+        session.deletionStatus = status;
+        session.messages = [];
+      }
+    }
     if (activeId.value === id)
       activeId.value = recentSessions.value[0]?.id || "";
+    return status;
   }
   async function saveAgent(
     input: Omit<Agent, "id" | "updatedAt">,

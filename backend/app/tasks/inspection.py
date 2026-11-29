@@ -1,8 +1,11 @@
 """Read-only operator snapshot of the durable task runtime."""
 
+import argparse
 import asyncio
 import json
 import sys
+from collections import Counter
+from datetime import timedelta
 
 from pydantic import ValidationError
 from redis.exceptions import RedisError
@@ -11,10 +14,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.async_engine import SCHEMA_REVISION
 from app.db.lifecycle import database_resources
-from app.db.task_schema import Task, TaskOutbox, TaskRun, ToolExecution
+from app.db.session_lifecycle import SessionDeletion
+from app.db.task_schema import Task, TaskCheckpoint, TaskOutbox, TaskRun, ToolExecution
+from app.runtime.lifecycle_storage import StorageUnsafe, directory
+from app.runtime.storage import runtime_parts
 from app.settings import Settings, load_project_environment
 from app.tasks.dispatch import queue_client
-from app.tasks.state import RunStatus, TaskStatus
+from app.tasks.state import TASK_TERMINAL, RunStatus, TaskStatus
 
 ACTIVE_TASKS = (TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCELLING)
 ACTIVE_RUNS = (RunStatus.RUNNING, RunStatus.CANCELLING)
@@ -104,12 +110,124 @@ async def redis_snapshot(settings):
     return {"reachable": True, "queued_addresses": depth}
 
 
+async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
+    """Classify known durable run directories. Never create, remove or reopen storage."""
+    async with sessions() as db:
+        at = await db.scalar(select(func.utc_timestamp(6)))
+        cutoff = at - timedelta(days=retention_days)
+        rows = (
+            await db.execute(
+                select(
+                    Task.tenant_id,
+                    Task.agent_id,
+                    Task.user_id,
+                    Task.id,
+                    Task.status,
+                    Task.finished_at,
+                    TaskRun.id,
+                    TaskRun.status,
+                    select(TaskOutbox.id)
+                    .where(TaskOutbox.task_id == Task.id, TaskOutbox.status != "closed")
+                    .exists(),
+                    select(ToolExecution.id)
+                    .where(
+                        ToolExecution.task_id == Task.id,
+                        ToolExecution.state.in_(("started", "unknown")),
+                    )
+                    .exists(),
+                    select(TaskCheckpoint.id)
+                    .where(
+                        TaskCheckpoint.task_id == Task.id,
+                        TaskCheckpoint.artifact_ref.is_not(None),
+                    )
+                    .exists(),
+                )
+                .join(TaskRun, TaskRun.task_id == Task.id)
+                .order_by(TaskRun.created_at, TaskRun.id)
+                .limit(limit + 1)
+            )
+        ).all()
+        deletions = dict(
+            (
+                await db.execute(
+                    select(SessionDeletion.status, func.count()).group_by(
+                        SessionDeletion.status
+                    )
+                )
+            )
+            .tuples()
+            .all()
+        )
+    counts = Counter()
+    for (
+        tenant,
+        agent,
+        user,
+        task,
+        status,
+        finished,
+        run,
+        run_status,
+        outbox,
+        unresolved,
+        reference,
+    ) in rows[:limit]:
+        if (
+            status not in TASK_TERMINAL
+            or run_status not in TASK_TERMINAL
+            or outbox
+            or unresolved
+            or reference
+        ):
+            counts["protected"] += 1
+        elif finished is None or finished > cutoff:
+            counts["retained_by_age"] += 1
+        else:
+            try:
+                parts = runtime_parts(tenant, agent, user, task_id=task, run_id=run)
+                with directory(data_dir, *parts):
+                    counts["expired_present"] += 1
+            except FileNotFoundError:
+                counts["expired_missing"] += 1
+            except (OSError, StorageUnsafe, ValueError):
+                counts["unsafe_path"] += 1
+    return {
+        "dry_run": True,
+        "retention_days": retention_days,
+        "observed_at_utc": at.isoformat() + "Z",
+        "runs_scanned": min(len(rows), limit),
+        "truncated": len(rows) > limit,
+        "run_storage": dict.fromkeys(
+            (
+                "protected",
+                "retained_by_age",
+                "expired_present",
+                "expired_missing",
+                "unsafe_path",
+            ),
+            0,
+        )
+        | dict(counts),
+        "session_deletions": dict.fromkeys(("pending", "failed", "completed"), 0)
+        | deletions,
+    }
+
+
 async def _main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--storage-dry-run", action="store_true")
+    options = parser.parse_args()
     load_project_environment()
     settings = Settings()
     async with database_resources() as (_, sessions, _):
         if sessions is None:
             raise RuntimeError("Task inspection requires MySQL")
+        if options.storage_dry_run:
+            report = await storage_dry_run(
+                sessions, settings.data_dir, settings.task_storage_retention_days
+            )
+            print(json.dumps(report, indent=2, sort_keys=True))
+            return
         report = await mysql_snapshot(sessions)
     report["local_settings"] = {
         "durable_tasks_enabled": settings.durable_tasks_enabled,

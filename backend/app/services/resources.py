@@ -104,8 +104,11 @@ def agent_view(row, identity):
     return result
 
 
-def session_view(row):
-    return fields(row, "id title agent_id status starred created_at updated_at")
+def session_view(row, deletion_status=None):
+    result = fields(row, "id title agent_id status starred created_at updated_at")
+    if deletion_status is not None:
+        result["deletion_status"] = deletion_status
+    return result
 
 
 async def require_idle(db, session):

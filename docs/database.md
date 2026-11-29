@@ -1,6 +1,6 @@
 # MySQL 数据库设计
 
-当前版本要求 `0006_durable_tasks`。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
+当前版本要求 `0007_session_lifecycle`。0007 新增独立的会话删除意图与审计表。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
 
 
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
@@ -15,7 +15,7 @@ PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini current
 PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini check
 ```
 
-`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。当前共有 15 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
+`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。`0007_session_lifecycle` 保存会话删除意图、尝试计数和最终状态。当前共有 16 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
 
 升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原。备份不得提交 Git。启用数据库后，应用启动要求迁移到当前版本。0004/0005 发现对应停止记录时拒绝降级，0006 发现 durable 会话或任务记录时拒绝删除新增结构。
 

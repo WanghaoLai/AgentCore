@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 AUDIT = ROOT / "docs/phase4-task4.1.md"
 ROADMAP = ROOT / "docs/architecture/AgentCore_Redesign_Roadmap.md"
 PHASE42 = ROOT / "docs/phase4/Phase_4_2_Unified_Security_Governance.md"
+PHASE43 = ROOT / "docs/phase4/Phase_4_3_Data_Lifecycle_Management.md"
 
 
 def test_phase4_audit_evidence_matches_current_symbols_and_links():
@@ -80,6 +81,10 @@ def test_redesign_roadmap_links_and_nanobot_patch_symbols():
 
 def test_phase42_report_links():
     assert_local_links(PHASE42, PHASE42.read_text())
+
+
+def test_phase43_report_links():
+    assert_local_links(PHASE43, PHASE43.read_text())
 
 
 def test_pinned_registry_rechecks_prepared_object_and_honors_admission():

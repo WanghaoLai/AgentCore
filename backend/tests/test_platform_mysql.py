@@ -887,7 +887,17 @@ def test_stream_close_and_restart_recovery_persist_terminal_states(platform):
                     Identity(users["owner"], tenant, "owner"),
                     db,
                 )
-            await recover_interrupted(factory)
+            await recover_interrupted(factory, main.app.state.settings.data_dir)
+            async with factory() as db:
+                row = await db.scalar(
+                    select(Message).where(
+                        Message.run_id == plan.request.run_id,
+                        Message.role == "assistant",
+                    )
+                )
+                assert row.status == "streaming"
+            plan.session_lock.close()  # Simulate the OS releasing ownership after a kill.
+            await recover_interrupted(factory, main.app.state.settings.data_dir)
             async with factory() as db:
                 row = await db.scalar(
                     select(Message).where(

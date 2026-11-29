@@ -1,7 +1,10 @@
 import asyncio
 
 from alembic import context
-from app.db import task_schema
+from app.db import (  # noqa: F401 - Register lifecycle metadata.
+    session_lifecycle,
+    task_schema,
+)
 from app.db.async_engine import create_engine
 from app.db.settings import DatabaseSettings
 from sqlalchemy import text

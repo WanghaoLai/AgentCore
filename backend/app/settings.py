@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     )
     task_queue_timeout_s: int = Field(default=300, ge=1, le=86400)
     task_run_timeout_s: int = Field(default=180, ge=1, le=3600)
+    task_storage_retention_days: int = Field(default=30, ge=1, le=3650)
     task_max_runs: int = Field(default=2, ge=1, le=5)
     task_redelivery_s: int = Field(default=30, ge=1, le=600)
     task_heartbeat_s: float = Field(default=5, ge=0.05, le=60)

@@ -36,6 +36,7 @@ pytestmark = pytest.mark.skipif(
     reason="Requires local disposable MySQL databases",
 )
 PREVIOUS = "0005_loop_stop_reason"
+DURABLE_REVISION = "0006_durable_tasks"
 
 
 def migration_config(connection):
@@ -206,7 +207,7 @@ def test_populated_0005_upgrade_preserves_history_and_credential(database_factor
             command.downgrade(config, PREVIOUS)
         assert (
             connection.scalar(text("SELECT version_num FROM alembic_version"))
-            == SCHEMA_REVISION
+            == DURABLE_REVISION
         )
         assert set(TASK_TABLE_NAMES) <= set(inspect(connection).get_table_names())
 
@@ -219,7 +220,7 @@ def test_upgrade_recovers_after_indexes_are_partially_created(
         config = migration_config(connection)
         command.upgrade(config, PREVIOUS)
         # MySQL commits the session ALTER and CREATE TABLE independently.
-        revision = ScriptDirectory.from_config(config).get_revision(SCHEMA_REVISION)
+        revision = ScriptDirectory.from_config(config).get_revision(DURABLE_REVISION)
         ensure_table = revision.module._ensure_table
 
         def interrupted_table(bind, table):

@@ -4,7 +4,8 @@ from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, HTTPException, Request, Response
-from sqlalchemy import delete, select
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.api.contracts import (
@@ -37,6 +38,7 @@ from app.db.schema import (
     Tenant,
     User,
 )
+from app.db.session_lifecycle import SessionDeletion
 from app.services.resources import (
     agent_view,
     commit,
@@ -48,6 +50,12 @@ from app.services.resources import (
     resource,
     session_view,
     user_view,
+)
+from app.services.session_lifecycle import (
+    delete_owned_session,
+    deletion_view,
+    owned_deletion,
+    require_session_available,
 )
 
 router = APIRouter(prefix="/api/v1")
@@ -279,8 +287,9 @@ async def delete_agent(resource_id: UUID, identity: CurrentUser, db: DB):
 @router.get("/sessions")
 async def sessions(identity: CurrentUser, db: DB):
     rows = (
-        await db.scalars(
-            select(ChatSession)
+        await db.execute(
+            select(ChatSession, SessionDeletion.status)
+            .outerjoin(SessionDeletion, SessionDeletion.session_id == ChatSession.id)
             .where(
                 ChatSession.tenant_id == identity.tenant_id,
                 ChatSession.user_id == identity.user_id,
@@ -289,7 +298,7 @@ async def sessions(identity: CurrentUser, db: DB):
             .order_by(ChatSession.updated_at.desc())
         )
     ).all()
-    return [session_view(row) for row in rows]
+    return [session_view(row, deletion_status) for row, deletion_status in rows]
 
 
 @router.post("/sessions", status_code=201)
@@ -315,6 +324,7 @@ async def update_session(
 ):
     require_write(identity)
     row = await resource(db, ChatSession, resource_id, identity, lock=True)
+    await require_session_available(db, row)
     await require_idle(db, row)
     for key, value in payload.model_dump(exclude_none=True).items():
         setattr(row, key, value)
@@ -323,23 +333,48 @@ async def update_session(
     return session_view(row)
 
 
-@router.delete("/sessions/{resource_id}", status_code=204)
-async def delete_session(resource_id: UUID, identity: CurrentUser, db: DB):
+@router.delete(
+    "/sessions/{resource_id}",
+    status_code=204,
+    responses={
+        202: {
+            "description": "Deletion recorded; native cleanup is pending or retryable"
+        }
+    },
+)
+async def delete_session(
+    resource_id: UUID, request: Request, identity: CurrentUser, db: DB
+):
     require_write(identity)
-    row = await resource(db, ChatSession, resource_id, identity, lock=True)
-    if row.execution_mode == "durable":
-        raise HTTPException(409, "Session belongs to a durable task")
-    await require_idle(db, row)
-    await db.execute(delete(Message).where(Message.session_id == row.id))
-    await db.delete(row)
-    await commit(db)
-    # Native SDK history is deliberately not reset or used as the UI history source.
-    return Response(status_code=204)
+    state = request.app.state
+    result = await delete_owned_session(
+        db, state.db_sessions, state.settings.data_dir, identity, str(resource_id)
+    )
+    headers = {"Cache-Control": "no-store"}
+    if result["status"] == "completed":
+        return Response(status_code=204, headers=headers)
+    headers["Location"] = f"/api/v1/sessions/{resource_id}/deletion"
+    return JSONResponse(result, status_code=202, headers=headers)
+
+
+@router.get("/sessions/{resource_id}/deletion")
+async def session_deletion_status(
+    resource_id: UUID, response: Response, identity: CurrentUser, db: DB
+):
+    intent = await owned_deletion(db, identity, str(resource_id))
+    if intent is None:
+        raise HTTPException(404, "Deletion not found")
+    response.headers["Cache-Control"] = "no-store"
+    return deletion_view(intent)
 
 
 @router.get("/sessions/{resource_id}/messages")
-async def messages(resource_id: UUID, identity: CurrentUser, db: DB):
-    await resource(db, ChatSession, resource_id, identity)
+async def messages(
+    resource_id: UUID, response: Response, identity: CurrentUser, db: DB
+):
+    session = await resource(db, ChatSession, resource_id, identity, lock=True)
+    await require_session_available(db, session)
+    response.headers["Cache-Control"] = "no-store"
     rows = (
         await db.scalars(
             select(Message)

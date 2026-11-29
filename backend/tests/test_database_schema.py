@@ -13,6 +13,7 @@ from app.db.migrate import (
     schema_checksum,
 )
 from app.db.schema import Agent, Base, ChatSession, Message, ModelConfig
+from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
 from app.db.task_schema import metadata as current_metadata
 from pydantic import ValidationError
@@ -38,6 +39,7 @@ def test_business_schema_has_exactly_the_requested_tables():
         "task_checkpoints",
         "task_outbox",
         "tool_executions",
+        "session_deletions",
     }
     assert current_metadata is Base.metadata
     assert "execution_mode" not in InitialBase.metadata.tables["sessions"].c
@@ -45,6 +47,16 @@ def test_business_schema_has_exactly_the_requested_tables():
     assert len(ALL_TABLES) == 9
     assert VERSION == "0001_initial"
     assert len(schema_checksum()) == hashlib.sha256().digest_size * 2
+
+
+def test_deletion_audit_survives_session_removal():
+    audit = SessionDeletion.__table__
+    assert list(audit.primary_key.columns.keys()) == ["session_id"]
+    assert not audit.foreign_keys
+    assert {"tenant_id", "user_id", "agent_id", "requested_at", "completed_at"} <= set(
+        audit.c.keys()
+    )
+    assert audit.name not in InitialBase.metadata.tables
 
 
 def test_tenant_scoped_references_are_composite():

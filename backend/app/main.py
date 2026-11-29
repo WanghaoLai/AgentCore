@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
     try:
         async with database_lifespan(app) as database_secrets:
             if app.state.db_sessions is not None:
-                await recover_interrupted(app.state.db_sessions)
+                await recover_interrupted(app.state.db_sessions, settings.data_dir)
             app.state.runtime = ConfiguredNanobotRuntime(
                 settings.data_dir,
                 database_secrets | {app.state.signing_key},
