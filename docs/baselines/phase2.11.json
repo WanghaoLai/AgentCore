@@ -1,0 +1,218 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-11-20T07:39:54.527295+00:00",
+  "platform_version": "0.1.0",
+  "kind": "controlled-local-fixture; not a real-model performance benchmark",
+  "versions": {
+    "nanobot-ai": "0.4.1",
+    "langfuse": "4.18.0",
+    "opentelemetry-sdk": "1.45.2",
+    "fastapi": "0.124.4",
+    "openai": "3.55.1"
+  },
+  "scenarios": [
+    {
+      "scenario": "NORMAL",
+      "run_id": "83b63451-98da-4368-9b07-7a8340c6fda8",
+      "trace_id": "f376df2a8e8f4531bda98ac82ae3c163",
+      "duration_ms": 625.61,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "SSE",
+      "run_id": "604d01a4-687e-4de1-a479-a1d32b840aae",
+      "trace_id": "5648d1630c5ddf0f4535c93c5e2efd59",
+      "duration_ms": 34.57,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "TOOL",
+      "run_id": "7060fef9-070b-4afb-875b-81c867c92e3a",
+      "trace_id": "6eed882ce537fbd14a0ea52d2636caa5",
+      "duration_ms": 32.75,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed",
+      "model_attempts": 2,
+      "budget_reported_tokens": 26
+    },
+    {
+      "scenario": "TOOL-NORMAL",
+      "run_id": "2442931d-6415-4e55-ba55-ffed49a8e6d0",
+      "trace_id": "c1304399eb9c4571cf164ad23b5f2408",
+      "duration_ms": 29.55,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed",
+      "model_attempts": 2,
+      "budget_reported_tokens": 26
+    },
+    {
+      "scenario": "TOOL-ERROR",
+      "run_id": "f27fe5ae-7e9a-429f-8d3d-bac2372ddd18",
+      "trace_id": "93323628e7914a0abf1ab2244f36c459",
+      "duration_ms": 35.07,
+      "generations": 2,
+      "tools": 1,
+      "total_tokens": 26,
+      "status": "completed",
+      "model_attempts": 2,
+      "budget_reported_tokens": 26
+    },
+    {
+      "scenario": "TOOL-DENIED",
+      "run_id": "7495089e-f56b-4f1f-a54d-e6cf2093fe1e",
+      "trace_id": "d59f949e0157e65d1cebe24e382bdebe",
+      "duration_ms": 29.65,
+      "generations": 2,
+      "tools": 0,
+      "total_tokens": 26,
+      "status": "completed",
+      "model_attempts": 2,
+      "budget_reported_tokens": 26
+    },
+    {
+      "scenario": "ANTHROPIC",
+      "run_id": "0307b415-40d1-452e-8100-759237445783",
+      "trace_id": "74ecd0850366c63b65cceb46e72d3d04",
+      "duration_ms": 328.78,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "ANTHROPIC-SSE",
+      "run_id": "f1287d5e-6f9c-40b0-b687-592e9e695d4a",
+      "trace_id": "81d2f4f50f20dae457a12a9c501b5117",
+      "duration_ms": 54.22,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "CONCURRENT-A",
+      "run_id": "ed531be7-db85-4b5a-9a21-4a53076fdd16",
+      "trace_id": "572e96dc084ec9f2601b5b43dec1a9c1",
+      "duration_ms": 32.85,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "CONCURRENT-B",
+      "run_id": "4602b006-b076-4625-a619-867ef92bfeac",
+      "trace_id": "51d9bc2b0baaf62d347edb9525deef69",
+      "duration_ms": 51.54,
+      "generations": 1,
+      "tools": 0,
+      "total_tokens": 13,
+      "status": "completed",
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "MCP-RESEARCH $business-research",
+      "run_id": "823d574a-fa62-4da6-9d54-49dadc8d95ea",
+      "trace_id": "5a6b553ae962735492c28d7da57a6165",
+      "duration_ms": 287.63,
+      "generations": 3,
+      "tools": 2,
+      "total_tokens": 39,
+      "status": "completed",
+      "model_attempts": 3,
+      "budget_reported_tokens": 39
+    },
+    {
+      "scenario": "TOOL-BUDGET",
+      "status": "failed",
+      "stop_reason": "budget_exceeded",
+      "generations": 1,
+      "tools": 1,
+      "model_attempts": 1,
+      "budget_reported_tokens": 13
+    },
+    {
+      "scenario": "LOOP-TOOL",
+      "status": "failed",
+      "stop_reason": "loop_detected",
+      "generations": 8,
+      "tools": 5,
+      "model_attempts": 8,
+      "budget_reported_tokens": 104
+    },
+    {
+      "scenario": "QUEUE-TIMEOUT",
+      "status": "failed",
+      "stop_reason": "queue_timeout",
+      "generations": 0,
+      "tools": 0,
+      "model_attempts": 0,
+      "budget_reported_tokens": 0
+    },
+    {
+      "scenario": "FAIL",
+      "status": "failed"
+    },
+    {
+      "scenario": "SSE-FAIL",
+      "status": "failed"
+    },
+    {
+      "scenario": "QUEUE-CANCEL",
+      "status": "cancelled"
+    },
+    {
+      "scenario": "DISCONNECT",
+      "status": "cancelled"
+    },
+    {
+      "scenario": "EXPORT-FAIL",
+      "status": "completed"
+    },
+    {
+      "scenario": "DISABLED",
+      "status": "completed",
+      "exported_spans": 0
+    },
+    {
+      "scenario": "DISABLED-TOOL-BUDGET",
+      "status": "failed",
+      "stop_reason": "budget_exceeded",
+      "exported_spans": 0
+    }
+  ],
+  "exported_spans": 58,
+  "provider_requests": 32,
+  "privacy_assertions": "passed",
+  "context_cleanup": "passed",
+  "langfuse_service": null,
+  "harness_enabled": true,
+  "local_otlp_wire": {
+    "status": "passed",
+    "spans": 58,
+    "batches": 16
+  },
+  "source_sha256": "accad78908d2c86ce61b0c1702460969a181e97db464ddb5bdb8417aa89f658a",
+  "nanobot_snapshot_sha256": "fc4d31d4d36f89087f3dcb9a100fcd1d30bbd1d9712f0e6e35962d62a22f07aa"
+}

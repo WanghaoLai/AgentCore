@@ -94,13 +94,20 @@ async function action(command: string, session: ChatSession) {
       );
     }
     if (command === "delete") {
-      await ElMessageBox.confirm(`确定删除「${session.title}」？`, "删除会话", {
-        type: "warning",
-        confirmButtonText: "删除",
-        cancelButtonText: "取消",
-      });
-      await store.removeSession(session.id);
-      ElMessage.success("会话已删除");
+      await ElMessageBox.confirm(
+        `确定删除「${session.title}」的会话历史？共享长期记忆和工作区会保留。`,
+        "删除会话",
+        {
+          type: "warning",
+          confirmButtonText: "删除",
+          cancelButtonText: "取消",
+        },
+      );
+      const status = await store.removeSession(session.id);
+      if (status === "completed") ElMessage.success("会话已删除");
+      else if (status === "failed")
+        ElMessage.warning("清理失败，可以重试删除。");
+      else ElMessage.info("已记录删除请求，请稍后重试清理。");
     }
   } catch (error) {
     if (error instanceof Error) ElMessage.error(error.message);
@@ -174,6 +181,7 @@ function setFilter(value: string) {
               <button
                 :class="['star-button', { starred: row.starred }]"
                 :aria-label="`${row.starred ? '取消收藏' : '收藏'} ${row.title}`"
+                :disabled="!!row.deletionStatus"
                 @click="star(row)"
               >
                 <Star
@@ -182,12 +190,20 @@ function setFilter(value: string) {
                 /></button
               ><span class="session-cell-icon"
                 ><MessageSquare :size="18" /></span
-              ><button class="session-title-button" @click="open(row)">
+              ><button
+                class="session-title-button"
+                :disabled="!!row.deletionStatus"
+                @click="open(row)"
+              >
                 <strong>{{ row.title }}</strong><span>{{
-                  row.messages
-                    .at(-1)
-                    ?.content.slice(0, 55)
-                    .replace(/[#*\n]/g, " ") || "开始你的下一段对话"
+                  row.deletionStatus === "failed"
+                    ? "清理失败，可重试"
+                    : row.deletionStatus === "pending"
+                      ? "等待清理"
+                      : row.messages
+                          .at(-1)
+                          ?.content.slice(0, 55)
+                          .replace(/[#*\n]/g, " ") || "开始你的下一段对话"
                 }}</span>
               </button>
             </div></template
@@ -221,6 +237,7 @@ function setFilter(value: string) {
               <button
                 class="icon-button"
                 :aria-label="`打开 ${row.title}`"
+                :disabled="!!row.deletionStatus"
                 @click="open(row)"
               >
                 <ArrowUpRight :size="17" /></button
@@ -234,15 +251,23 @@ function setFilter(value: string) {
                   <MoreHorizontal :size="19" /></button
                 ><template #dropdown
                   ><el-dropdown-menu
-                    ><el-dropdown-item command="rename">重命名</el-dropdown-item
-                    ><el-dropdown-item command="export"
+                    ><el-dropdown-item
+                      v-if="!row.deletionStatus"
+                      command="rename"
+                      >重命名</el-dropdown-item
+                    ><el-dropdown-item
+                      v-if="!row.deletionStatus"
+                      command="export"
                       >导出 Markdown</el-dropdown-item
-                    ><el-dropdown-item command="archive">{{
-                      row.archived ? "恢复会话" : "归档会话"
-                    }}</el-dropdown-item
-                    ><el-dropdown-item command="delete" divided
-                      >删除会话</el-dropdown-item
-                    ></el-dropdown-menu
+                    ><el-dropdown-item
+                      v-if="!row.deletionStatus"
+                      command="archive"
+                      >{{
+                        row.archived ? "恢复会话" : "归档会话"
+                      }}</el-dropdown-item
+                    ><el-dropdown-item command="delete" divided>{{
+                      row.deletionStatus ? "重试清理" : "删除会话"
+                    }}</el-dropdown-item></el-dropdown-menu
                   ></template
                 ></el-dropdown
               >

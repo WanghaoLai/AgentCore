@@ -309,6 +309,8 @@ class AgentLoop:
         idle_compact_check_interval_seconds: int = 0,
         recovery_admission: RecoveryAdmission | None = None,
         builtin_assembly: Callable[[SessionManager, MessageBus, ToolRegistry, CommandRouter], ExecutionPolicy] | None = None,
+        subagent_registry_factory: Callable[[], ToolRegistry] | None = None,
+        subagent_before_spawn: Callable[[], None] | None = None,
     ):
         from nanobot.config.schema import ToolsConfig
 
@@ -406,6 +408,8 @@ class AgentLoop:
             max_concurrent_subagents=max_concurrent_subagents,
             consolidator=self.consolidator,
             session_manager=self.sessions,
+            tool_registry_factory=subagent_registry_factory,
+            before_spawn=subagent_before_spawn,
         )
         self._running = False
         self._runtime_context_providers: list[RuntimeContextProvider] = []
@@ -1968,12 +1972,7 @@ class AgentLoop:
         ctx.ephemeral = ctx.ephemeral or not session.policy.persist
         tools = ctx.tools if ctx.tools is not None else self.tools
         if session.policy.disabled_tools:
-            restricted = ToolRegistry()
-            for name in tools.tool_names:
-                tool = tools.get(name)
-                if name not in session.policy.disabled_tools and tool:
-                    restricted.register(tool)
-            tools = restricted
+            tools = tools.restricted(session.policy.disabled_tools)
         ctx.tools = tools
 
         if ctx.kind is TurnKind.SYSTEM:

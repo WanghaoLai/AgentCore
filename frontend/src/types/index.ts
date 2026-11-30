@@ -19,10 +19,26 @@ export interface ModelConfig {
   model: string;
   baseUrl: string;
   credentialRef: string;
+  hasApiKey?: boolean;
+  keyHint?: string;
+  credentialSource?: "saved" | "env" | "none";
+  ownerUserId?: string | null;
+  canManage?: boolean;
   temperature: number;
   maxTokens: number;
   enabled: boolean;
   updatedAt: string;
+}
+export type ModelWrite = Omit<ModelConfig, "id" | "updatedAt"> & {
+  apiKey?: string;
+  clearApiKey?: boolean;
+};
+export interface ModelProvider {
+  id: string;
+  label: string;
+  default_base_url: string;
+  requires_api_key: boolean;
+  endpoints: { label: string; url: string }[];
 }
 export interface Agent {
   id: string;
@@ -30,6 +46,8 @@ export interface Agent {
   description: string;
   category: string;
   icon: "general" | "code" | "write" | "data";
+  ownerUserId?: string | null;
+  canManage?: boolean;
   modelConfigId: string | null;
   systemPrompt: string;
   enabled: boolean;
@@ -39,7 +57,19 @@ export type MessageStatus = "streaming" | "completed" | "failed" | "cancelled";
 export interface ToolCall {
   id: string;
   name: string;
-  status: "running" | "completed" | "failed" | "cancelled";
+  status:
+    | "requested"
+    | "running"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "blocked"
+    | "no_effect"
+    | "unknown";
+  reason?: string;
+  scopeId?: string;
+  parentScopeId?: string | null;
+  receiptId?: string;
   startedAt: string;
   finishedAt?: string;
 }
@@ -57,7 +87,22 @@ export interface ChatMessage {
     total_tokens?: number;
   } | null;
   error?: string;
+  stopReason?: string | null;
+  budget?: HarnessBudget;
+  warnings?: string[];
   attachments?: string[];
+}
+export interface HarnessBudget {
+  model_attempts: number;
+  tool_calls: number;
+  reported_tokens: number;
+  estimated_tokens: number;
+  reserved_tokens: number;
+  unknown_usage_calls: number;
+  max_model_attempts: number;
+  max_tool_calls: number;
+  max_total_tokens: number | null;
+  dropped_events: number;
 }
 export interface ChatSession {
   id: string;
@@ -67,7 +112,70 @@ export interface ChatSession {
   updatedAt: string;
   archived: boolean;
   starred: boolean;
+  deletionStatus?: "pending" | "failed";
   messages: ChatMessage[];
+}
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "needs_review"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export interface TaskAddress {
+  task_id: string;
+  session_id: string;
+  status: TaskStatus;
+  generation: number;
+}
+
+export interface TaskSummary extends TaskAddress {
+  title: string;
+  agent_id: string;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface TaskRun {
+  id: string;
+  generation: number;
+  status: Exclude<TaskStatus, "needs_review"> | "interrupted";
+  reason: string | null;
+  retry_of_run_id: string | null;
+  trace_id: string | null;
+  queue_deadline_at: string;
+  started_at: string | null;
+  heartbeat_at: string | null;
+  run_deadline_at: string | null;
+  finished_at: string | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  checkpoints: {
+    kind: string;
+    event_id: string;
+    created_at: string;
+  }[];
+  tool_executions: {
+    id: string;
+    capability_id: string;
+    state: "started" | "succeeded" | "failed_known_no_effect" | "unknown";
+    started_at: string;
+    finished_at: string | null;
+  }[];
+}
+
+export interface TaskDetail extends TaskSummary {
+  reason: string | null;
+  stop_intent: string | null;
+  deadline_at: string;
+  max_runs: number;
+  last_event_id: string;
+  retry_available: boolean;
+  runs: TaskRun[];
 }
 export interface RunEvent {
   type:
@@ -77,7 +185,10 @@ export interface RunEvent {
     | "tool.completed"
     | "tool.failed"
     | "run.completed"
-    | "run.failed";
+    | "run.failed"
+    | "harness.decision"
+    | "harness.warning"
+    | "budget.updated";
   run_id: string;
   session_id: string;
   data: {
@@ -89,6 +200,22 @@ export interface RunEvent {
     message?: string;
     usage?: ChatMessage["usage"];
     stop_reason?: string | null;
+    schema_version?: number;
+    sequence?: number;
+    scope_id?: string;
+    parent_scope_id?: string | null;
+    phase?: ToolCall["status"];
+    reason?: string;
+    model_attempts?: number;
+    tool_calls?: number;
+    reported_tokens?: number;
+    estimated_tokens?: number;
+    reserved_tokens?: number;
+    unknown_usage_calls?: number;
+    max_model_attempts?: number;
+    max_tool_calls?: number;
+    max_total_tokens?: number | null;
+    dropped_events?: number;
   };
 }
 export interface ActivityItem {

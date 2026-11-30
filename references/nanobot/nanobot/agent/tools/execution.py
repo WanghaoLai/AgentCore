@@ -12,7 +12,12 @@ from nanobot.agent.hook import AgentHook, AgentHookContext
 from nanobot.agent.tools.base import ToolResult
 from nanobot.agent.tools.context import tool_log_content_allowed
 from nanobot.agent.tools.file_state import file_read_context
-from nanobot.agent.tools.registry import ToolRegistry, is_tool_error_result, with_tool_error_hint
+from nanobot.agent.tools.registry import (
+    ToolExecutionAborted,
+    ToolRegistry,
+    is_tool_error_result,
+    with_tool_error_hint,
+)
 from nanobot.providers.base import ToolCallRequest
 from nanobot.utils.runtime import (
     repeated_external_lookup_error,
@@ -187,10 +192,10 @@ async def _execute_tool_call_inner(
     try:
         with file_read_context(tool_call.id, read_results):
             if tool is not None:
-                result = await tool.execute(**params)
+                result = await tools.execute_prepared(tool, params, call_id=tool_call.id)
             else:
                 result = await tools.execute(tool_call.name, params)
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, ToolExecutionAborted):
         raise
     except Exception as exc:
         await hook.on_execute_tool_error(context, tool_call, tool, params, exc)

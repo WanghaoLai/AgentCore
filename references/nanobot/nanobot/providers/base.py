@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import json_repair
 from loguru import logger
 
+from nanobot.agent.execution_policy import ExecutionControlError
 from nanobot.events import (
     NO_EVENTS,
     EventSink,
@@ -376,6 +377,12 @@ class LLMResponse:
 _SYNTHETIC_USER_CONTENT = "(conversation continued)"
 
 
+LLMCallInterceptor = Callable[
+    ["LLMProvider", dict[str, Any], Callable[[], Awaitable[LLMResponse]]],
+    Awaitable[LLMResponse],
+]
+
+
 class LLMProvider(ABC):
     """Base class for LLM providers."""
 
@@ -469,7 +476,12 @@ class LLMProvider(ABC):
         self.generation: GenerationSettings = GenerationSettings()
         self.supports_images = True
         self._llm_call_observer: LLMCallObserver | None = None
+        self._llm_call_interceptor: LLMCallInterceptor | None = None
         self._usage_estimation_slots = asyncio.Semaphore(2)
+
+    def set_llm_call_interceptor(self, interceptor: LLMCallInterceptor | None) -> None:
+        """Control each retry-managed attempt independently of fail-open telemetry."""
+        self._llm_call_interceptor = interceptor
 
     def set_llm_call_observer(self, observer: LLMCallObserver | None) -> None:
         """Attach a fail-open observer for each physical retry-managed call."""
@@ -1046,6 +1058,13 @@ class LLMProvider(ABC):
         )
 
     async def _safe_chat(self, **kwargs: Any) -> LLMResponse:
+        if self._llm_call_interceptor is None:
+            return await self._safe_chat_uncontrolled(**kwargs)
+        return await self._llm_call_interceptor(
+            self, kwargs, lambda: self._safe_chat_uncontrolled(**kwargs),
+        )
+
+    async def _safe_chat_uncontrolled(self, **kwargs: Any) -> LLMResponse:
         started_at_ms = time.time_ns() // 1_000_000
         started_at_ns = time.monotonic_ns()
         try:
@@ -1070,7 +1089,7 @@ class LLMProvider(ABC):
                 stream=False,
             )
             raise
-        except ProviderStateCommitError:
+        except (ProviderStateCommitError, ExecutionControlError):
             raise
         except Exception as exc:
             response = self._error_response_from_exception(exc)
@@ -1145,6 +1164,13 @@ class LLMProvider(ABC):
         return await self.chat_stream(**kwargs)
 
     async def _safe_chat_stream(self, **kwargs: Any) -> LLMResponse:
+        if self._llm_call_interceptor is None:
+            return await self._safe_chat_stream_uncontrolled(**kwargs)
+        return await self._llm_call_interceptor(
+            self, kwargs, lambda: self._safe_chat_stream_uncontrolled(**kwargs),
+        )
+
+    async def _safe_chat_stream_uncontrolled(self, **kwargs: Any) -> LLMResponse:
         started_at_ms = time.time_ns() // 1_000_000
         started_at_ns = time.monotonic_ns()
         first_output_at_ns: int | None = None
@@ -1216,7 +1242,7 @@ class LLMProvider(ABC):
                 stream=True,
             )
             raise
-        except ProviderStateCommitError:
+        except (ProviderStateCommitError, ExecutionControlError):
             raise
         except Exception as exc:
             response = self._error_response_from_exception(exc)

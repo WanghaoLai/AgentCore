@@ -222,6 +222,8 @@ class SubagentManager:
         consolidator: Consolidator,
         network_config: NetworkConfig | None = None,
         session_manager: SessionManager | None = None,
+        tool_registry_factory: Callable[[], ToolRegistry] | None = None,
+        before_spawn: Callable[[], None] | None = None,
     ):
         if cast(object, consolidator) is None:
             raise TypeError("SubagentManager requires a consolidator")
@@ -236,6 +238,8 @@ class SubagentManager:
         if model is not None and provider is None:
             raise TypeError("SubagentManager model compatibility argument requires provider")
 
+        self._tool_registry_factory = tool_registry_factory
+        self._before_spawn = before_spawn
         defaults = AgentDefaults()
         self._compat_runtime: LLMRuntime | None = None
         if provider is not None:
@@ -562,7 +566,12 @@ class SubagentManager:
         exec_manager: ExecSessionManager | None = None,
     ) -> ToolRegistry:
         root = self.workspace if workspace is None else workspace
-        registry = ToolRegistry()
+        registry = (
+            self._tool_registry_factory()
+            if self._tool_registry_factory is not None else ToolRegistry()
+        )
+        if not isinstance(registry, ToolRegistry):
+            raise TypeError("Subagent registry factory must return ToolRegistry")
         cfg = tools_config if tools_config is not None else self._subagent_tools_config()
         ctx = ToolContext(
             config=cfg,
@@ -585,6 +594,8 @@ class SubagentManager:
         runtime: LLMRuntime | None, *, announce: bool, origin_turn_id: str | None,
         session_policy: SessionPolicy | None,
     ) -> _SubagentTask:
+        if self._before_spawn is not None:
+            self._before_spawn()
         self.bus.admission.check()
         if runtime is None:
             runtime = self._compat_spawn_runtime()

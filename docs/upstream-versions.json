@@ -1,0 +1,17 @@
+{
+  "nanobot": {
+    "tracked_files": 2468,
+    "sha256": "fc4d31d4d36f89087f3dcb9a100fcd1d30bbd1d9712f0e6e35962d62a22f07aa",
+    "license": "MIT"
+  },
+  "learn-claude-code": {
+    "tracked_files": 417,
+    "sha256": "187c31f9e2361097d54415d5b711842c6914e7b187b44d6f5afadceabda224ba",
+    "license": "MIT"
+  },
+  "deer-flow": {
+    "tracked_files": 4878,
+    "sha256": "69cfa4a28fa065a42f888ed8c33a135d1092a4e2980d911cc1823eb60be234cb",
+    "license": "MIT"
+  }
+}

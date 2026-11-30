@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "seed": 20261120,
+  "scenarios": [
+    {"name": "plain", "tool_rounds": 0, "arguments": "stable", "result": "success"},
+    {"name": "normal_tool", "tool_rounds": 1, "arguments": "stable", "result": "success"},
+    {"name": "cross_target", "tool_rounds": 1, "arguments": "cross_target", "result": "success"},
+    {"name": "stable_failure", "tool_rounds": 15, "arguments": "stable", "result": "error"},
+    {"name": "repeated_writes", "tool_rounds": 15, "arguments": "stable", "result": "success"},
+    {"name": "changing_arguments", "tool_rounds": 6, "arguments": "changing", "result": "error"},
+    {"name": "large_result", "tool_rounds": 1, "arguments": "stable", "result": "large"}
+  ]
+}

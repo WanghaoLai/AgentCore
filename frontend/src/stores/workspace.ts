@@ -2,16 +2,19 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { agentApi, modelApi, sessionApi } from "@/api";
 import { runChat } from "@/api/chat";
+import { failureMessage } from "@/chat-stream";
 import { demoData, DEFAULT_AGENT_ID } from "@/data/demo";
 import { useAuthStore } from "./auth";
 import { newId, now } from "@/utils/format";
 import type {
   Agent,
   ModelConfig,
+  ModelWrite,
   ChatSession,
   ChatMessage,
   ActivityItem,
   RunEvent,
+  HarnessBudget,
 } from "@/types";
 const STORAGE_KEY = "agentcore.demo.workspace.v1";
 export const useWorkspaceStore = defineStore("workspace", () => {
@@ -33,7 +36,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (expected !== generation) throw new Error("工作空间已切换，请重试。");
   }
   const activeSession = computed(() =>
-    sessions.value.find((s) => s.id === activeId.value),
+    sessions.value.find((s) => s.id === activeId.value && !s.deletionStatus),
   );
   const enabledAgents = computed(() =>
     agents.value.filter(
@@ -45,7 +48,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   );
   const recentSessions = computed(() =>
     sessions.value
-      .filter((s) => !s.archived)
+      .filter((s) => !s.archived && !s.deletionStatus)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 6),
   );
@@ -96,7 +99,8 @@ export const useWorkspaceStore = defineStore("workspace", () => {
               message.status = "cancelled";
               message.error = "上次连接已结束，可重新发送消息。";
               for (const tool of message.tools)
-                if (tool.status === "running") tool.status = "cancelled";
+                if (tool.status === "running" || tool.status === "requested")
+                  tool.status = "cancelled";
             }
           }
       } else {
@@ -110,7 +114,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
         models.value = modelList;
         sessions.value = sessionList;
       }
-      activeId.value = sessions.value.find((s) => !s.archived)?.id || "";
+      activeId.value =
+        sessions.value.find((s) => !s.archived && !s.deletionStatus)?.id || "";
+      if (auth.mode === "api" && activeId.value) {
+        const messages = await sessionApi.messages(activeId.value);
+        if (current !== generation) return;
+        const active = activeSession.value;
+        if (active) active.messages = messages;
+      }
       initialized.value = true;
     } catch (error) {
       if (current === generation)
@@ -202,9 +213,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     const session = sessions.value.find((s) => s.id === id);
     if (!session) throw new Error("会话不存在。");
-    if (auth.mode === "api" && !session.messages.length)
-      session.messages = await sessionApi.messages(id);
+    if (session.deletionStatus) throw new Error("会话正在删除。");
+    const messages =
+      auth.mode === "api" && !session.messages.length
+        ? await sessionApi.messages(id)
+        : undefined;
     ensureCurrent(operationGeneration);
+    if (session.deletionStatus) throw new Error("会话正在删除。");
+    if (messages) session.messages = messages;
     activeId.value = id;
   }
   async function updateSession(
@@ -214,6 +230,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     const session = sessions.value.find((s) => s.id === id);
     if (!session) return;
+    if (session.deletionStatus) throw new Error("会话正在删除。");
     if (busySessionId.value === id && changes.archived)
       throw new Error("请先停止当前任务，再归档会话。");
     if (changes.title !== undefined) {
@@ -231,11 +248,21 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     const operationGeneration = generation;
     if (busySessionId.value === id)
       throw new Error("请先停止当前任务，再删除会话。");
-    if (auth.mode === "api") await sessionApi.remove(id);
+    const status =
+      auth.mode === "api" ? await sessionApi.remove(id) : "completed";
     ensureCurrent(operationGeneration);
-    sessions.value = sessions.value.filter((s) => s.id !== id);
+    if (status === "completed") {
+      sessions.value = sessions.value.filter((s) => s.id !== id);
+    } else {
+      const session = sessions.value.find((s) => s.id === id);
+      if (session) {
+        session.deletionStatus = status;
+        session.messages = [];
+      }
+    }
     if (activeId.value === id)
       activeId.value = recentSessions.value[0]?.id || "";
+    return status;
   }
   async function saveAgent(
     input: Omit<Agent, "id" | "updatedAt">,
@@ -245,7 +272,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     input = { ...input, name: input.name.trim() };
     if (!input.name || input.name.length > 100)
       throw new Error("Agent 名称需为 1–100 个字符。");
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (
       input.modelConfigId &&
       !models.value.some(
@@ -274,17 +301,14 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   async function removeAgent(id: string) {
     const operationGeneration = generation;
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (sessions.value.some((s) => s.agentId === id))
       throw new Error("该 Agent 已有关联会话，可先禁用以保留历史。");
     if (auth.mode === "api") await agentApi.remove(id);
     ensureCurrent(operationGeneration);
     agents.value = agents.value.filter((a) => a.id !== id);
   }
-  async function saveModel(
-    input: Omit<ModelConfig, "id" | "updatedAt">,
-    id?: string,
-  ) {
+  async function saveModel(input: ModelWrite, id?: string) {
     const operationGeneration = generation;
     input = { ...input, name: input.name.trim(), model: input.model.trim() };
     if (
@@ -304,7 +328,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       input.maxTokens > 1000000
     )
       throw new Error("模型参数超出有效范围。");
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (
       models.value.some(
         (m) =>
@@ -329,10 +353,13 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       )
         throw new Error("服务地址仅支持不含凭据和查询参数的 HTTP(S) 地址。");
     }
+    if (auth.mode === "demo" && input.apiKey?.trim())
+      throw new Error("演示空间不接收真实 API Key，请登录后使用接口模式。");
+    const { apiKey: _key, clearApiKey: _clear, ...publicInput } = input;
     const model =
       auth.mode === "api"
         ? await modelApi.save(input, id)
-        : { ...input, id: id || newId(), updatedAt: now() };
+        : { ...publicInput, id: id || newId(), updatedAt: now() };
     ensureCurrent(operationGeneration);
     const index = models.value.findIndex((m) => m.id === model.id);
     if (index < 0) models.value.unshift(model);
@@ -341,7 +368,7 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
   async function removeModel(id: string) {
     const operationGeneration = generation;
-    if (!auth.canManage) throw new Error("当前角色没有管理权限。");
+    if (!auth.canConfigure) throw new Error("当前角色没有管理权限。");
     if (agents.value.some((a) => a.modelConfigId === id))
       throw new Error("该模型仍被 Agent 使用，请先调整关联配置。");
     if (auth.mode === "api") await modelApi.remove(id);
@@ -419,27 +446,54 @@ export const useWorkspaceStore = defineStore("workspace", () => {
           tool = {
             id,
             name: event.data.name || "工具",
-            status: "running",
+            status: "requested",
             startedAt: now(),
           };
           target.tools.push(tool);
         }
         tool.status =
           event.type === "tool.started"
-            ? "running"
+            ? "requested"
             : event.type === "tool.completed"
               ? "completed"
               : "failed";
-        if (tool.status !== "running") tool.finishedAt = now();
+        if (tool.status !== "requested") tool.finishedAt = now();
       }
+      if (event.type === "harness.decision") {
+        const d = event.data;
+        if (!d.tool_call_id || !d.phase) return;
+        let tool = target.tools.find((t) => t.id === d.tool_call_id);
+        if (!tool) {
+          if (target.tools.length >= 128) return;
+          tool = {
+            id: d.tool_call_id,
+            name: d.name || "工具",
+            status: "requested",
+            startedAt: now(),
+          };
+          target.tools.push(tool);
+        }
+        tool.status = d.phase;
+        tool.reason = d.reason;
+        tool.scopeId = d.scope_id;
+        tool.parentScopeId = d.parent_scope_id;
+        if (!["running", "requested"].includes(tool.status))
+          tool.finishedAt = now();
+      }
+      if (event.type === "budget.updated")
+        target.budget = { ...event.data } as HarnessBudget;
+      if (event.type === "harness.warning")
+        target.warnings = ["重复调用未产生新进展，请调整查询或处理方式。"];
       if (event.type === "run.completed") {
         target.content = event.data.content || "";
         target.status = "completed";
         target.usage = event.data.usage;
+        target.stopReason = event.data.stop_reason;
       }
       if (event.type === "run.failed") {
         target.status = "failed";
-        target.error = "任务执行失败，请稍后重试。";
+        target.error = failureMessage(event.data.code);
+        target.stopReason = event.data.code;
       }
       session.updatedAt = now();
     };
@@ -467,12 +521,13 @@ export const useWorkspaceStore = defineStore("workspace", () => {
       target.status = aborted ? "cancelled" : "failed";
       target.error = aborted
         ? "生成已停止，以上内容可能不完整。"
-        : "连接或执行失败，以上内容可能不完整。请稍后重试。";
+        : target.error || "连接或执行失败，以上内容可能不完整。请稍后重试。";
     } finally {
       for (const tool of target.tools)
-        if (tool.status === "running")
-          tool.status =
-            target.status === "completed" ? "completed" : "cancelled";
+        if (tool.status === "running" || tool.status === "requested") {
+          tool.status = "cancelled";
+          tool.reason = "state";
+        }
       if (currentGeneration === generation && controller === runController) {
         controller = null;
         busySessionId.value = "";

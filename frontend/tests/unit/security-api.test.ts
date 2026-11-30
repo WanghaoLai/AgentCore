@@ -48,10 +48,7 @@ describe("public content and credential boundaries", () => {
     sessionStorage.clear();
     setActivePinia(createPinia());
     const auth = useAuthStore();
-    await auth.login({
-      email: "demo@example.test",
-      password: "sensitive-password",
-    });
+    auth.enterDemo("demo@example.test");
     expect(auth.mode).toBe("demo");
     expect(auth.token).toBe("");
     expect(

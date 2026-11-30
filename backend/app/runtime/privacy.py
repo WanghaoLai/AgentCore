@@ -103,3 +103,22 @@ def public_usage(value: object) -> dict[str, int] | None:
 
 def public_stop_reason(value: object) -> str | None:
     return value if isinstance(value, str) and value in _STOP_REASONS else None
+
+
+def public_error_code(value: object) -> str:
+    allowed = {
+        "agent_execution_failed",
+        "command_not_available",
+        "loop_detected",
+        "budget_exceeded",
+        "deadline_exceeded",
+        "usage_unavailable",
+        "queue_timeout",
+        "cleanup_timeout",
+        "worker_unavailable",
+    }
+    return (
+        value
+        if isinstance(value, str) and value in allowed
+        else "agent_execution_failed"
+    )

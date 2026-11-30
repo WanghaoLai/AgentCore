@@ -1,7 +1,8 @@
-"""Eight business tables. Tenant-scoped foreign keys prevent cross-tenant links."""
+"""Platform identity, configuration and conversation tables."""
 
 from datetime import datetime
 from decimal import Decimal
+from typing import ClassVar
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -18,6 +19,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.mysql import BIGINT, CHAR, DATETIME, DECIMAL, LONGTEXT, VARCHAR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.db.task_schema_v1 import (
+    SESSION_MODE_CHECK,
+    SESSION_MODES,
+    SESSION_SCOPE,
+    SESSION_SCOPE_KEY,
+)
+
 OPTIONS = {
     "mysql_engine": "InnoDB",
     "mysql_charset": "utf8mb4",
@@ -33,7 +41,8 @@ def args(*constraints):
 
 
 class Base(DeclarativeBase):
-    pass
+    # MySQL has no INSERT RETURNING; fetch defaults inside awaited flush.
+    __mapper_args__: ClassVar[dict] = {"eager_defaults": True}
 
 
 class Identity:
@@ -109,11 +118,51 @@ class Membership(Timestamps, Base):
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
 
 
+class ModelCredential(Identity, Timestamps, Base):
+    __tablename__ = "model_credentials"
+    __table_args__ = args(
+        UniqueConstraint(
+            "tenant_id", "owner_user_id", "id", name="uq_credentials_owner_id"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_credentials_membership",
+            ondelete="RESTRICT",
+        ),
+    )
+    tenant_id: Mapped[str] = mapped_column(ID)
+    owner_user_id: Mapped[str] = mapped_column(ID)
+    ciphertext: Mapped[str] = mapped_column(Text)
+    key_version: Mapped[str] = mapped_column(String(16), server_default=text("'v1'"))
+    key_hint: Mapped[str] = mapped_column(String(16))
+
+
 class ModelConfig(Identity, Timestamps, Base):
     __tablename__ = "model_configs"
     __table_args__ = args(
         UniqueConstraint("tenant_id", "id", name="uq_model_configs_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_model_configs_tenant_name"),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_models_owner",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id", "credential_id"],
+            [
+                "model_credentials.tenant_id",
+                "model_credentials.owner_user_id",
+                "model_credentials.id",
+            ],
+            name="fk_models_credential",
+            ondelete="RESTRICT",
+        ),
+        CheckConstraint(
+            "credential_id IS NULL OR (owner_user_id IS NOT NULL AND credential_ref IS NULL)",
+            name="ck_models_credential_owner",
+        ),
         CheckConstraint(
             "temperature IS NULL OR temperature BETWEEN 0 AND 2",
             name="ck_model_configs_temperature",
@@ -136,6 +185,8 @@ class ModelConfig(Identity, Timestamps, Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     provider: Mapped[str] = mapped_column(String(64))
+    owner_user_id: Mapped[str | None] = mapped_column(ID)
+    credential_id: Mapped[str | None] = mapped_column(ID)
     model: Mapped[str] = mapped_column(String(255))
     base_url: Mapped[str | None] = mapped_column(String(2048))
     credential_ref: Mapped[str | None] = mapped_column(
@@ -153,6 +204,12 @@ class Agent(Identity, Timestamps, Base):
         UniqueConstraint("tenant_id", "id", name="uq_agents_tenant_id"),
         UniqueConstraint("tenant_id", "name", name="uq_agents_tenant_name"),
         ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["memberships.tenant_id", "memberships.user_id"],
+            name="fk_agents_owner",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
             ["tenant_id", "model_config_id"],
             ["model_configs.tenant_id", "model_configs.id"],
             name="fk_agents_model_config",
@@ -166,7 +223,10 @@ class Agent(Identity, Timestamps, Base):
     )
     name: Mapped[str] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(64), server_default=text("'通用助手'"))
+    icon: Mapped[str] = mapped_column(String(16), server_default=text("'general'"))
     runtime: Mapped[str] = mapped_column(String(32), server_default=text("'nanobot'"))
+    owner_user_id: Mapped[str | None] = mapped_column(ID)
     model_config_id: Mapped[str | None] = mapped_column(ID)
     system_prompt: Mapped[str | None] = mapped_column(
         Text, comment="Internal configuration; never expose as a chat message"
@@ -178,6 +238,7 @@ class ChatSession(Identity, Timestamps, Base):
     __tablename__ = "sessions"
     __table_args__ = args(
         UniqueConstraint("tenant_id", "id", name="uq_sessions_tenant_id"),
+        UniqueConstraint(*SESSION_SCOPE, name=SESSION_SCOPE_KEY),
         ForeignKeyConstraint(
             ["tenant_id", "user_id"],
             ["memberships.tenant_id", "memberships.user_id"],
@@ -200,6 +261,7 @@ class ChatSession(Identity, Timestamps, Base):
         ),
         Index("ix_sessions_tenant_agent", "tenant_id", "agent_id"),
         CheckConstraint("status IN ('active', 'archived')", name="ck_sessions_status"),
+        CheckConstraint(SESSION_MODES, name=SESSION_MODE_CHECK),
         CheckConstraint("next_message_sequence > 0", name="ck_sessions_next_sequence"),
     )
     tenant_id: Mapped[str] = mapped_column(ID)
@@ -207,6 +269,10 @@ class ChatSession(Identity, Timestamps, Base):
     agent_id: Mapped[str] = mapped_column(ID)
     title: Mapped[str] = mapped_column(String(255), server_default=text("'新会话'"))
     status: Mapped[str] = mapped_column(String(16), server_default=text("'active'"))
+    execution_mode: Mapped[str] = mapped_column(
+        VARCHAR(16, charset="ascii", collation="ascii_bin"), server_default="chat"
+    )
+    starred: Mapped[bool] = mapped_column(Boolean, server_default=text("0"))
     next_message_sequence: Mapped[int] = mapped_column(
         BIGINT(unsigned=True), server_default=text("1")
     )
@@ -242,7 +308,7 @@ class Message(Identity, Timestamps, Base):
             name="ck_messages_token_total",
         ),
         CheckConstraint(
-            "error_code IS NULL OR (status IN ('failed', 'cancelled') AND error_code IN ('agent_execution_failed', 'client_disconnected', 'server_shutdown'))",
+            "error_code IS NULL OR (status IN ('failed', 'cancelled') AND error_code IN ('agent_execution_failed', 'client_disconnected', 'server_shutdown', 'command_not_available', 'budget_exceeded', 'deadline_exceeded', 'usage_unavailable', 'queue_timeout', 'cleanup_timeout', 'worker_unavailable', 'loop_detected'))",
             name="ck_messages_error_code",
         ),
         CheckConstraint(

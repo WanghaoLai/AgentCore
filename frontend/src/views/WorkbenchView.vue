@@ -28,6 +28,7 @@ import {
 import AgentIcon from "@/components/AgentIcon.vue";
 import MarkdownContent from "@/components/MarkdownContent.vue";
 import ToolTimeline from "@/components/ToolTimeline.vue";
+import HarnessPanel from "@/components/HarnessPanel.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { useAuthStore } from "@/stores/auth";
 import { downloadText, timeOf } from "@/utils/format";
@@ -366,7 +367,10 @@ async function chooseAgent(id: string) {
                   <strong>{{ agent?.name || "Agent" }}</strong><span>AGENT</span
                   ><time>{{ timeOf(message.createdAt) }}</time>
                 </div>
-                <ToolTimeline :tools="message.tools" /><MarkdownContent
+                <HarnessPanel
+                  :budget="message.budget"
+                  :warnings="message.warnings"
+                /><ToolTimeline :tools="message.tools" /><MarkdownContent
                   v-if="message.content"
                   :content="message.content"
                 />
@@ -461,7 +465,7 @@ async function chooseAgent(id: string) {
           <textarea
             v-model="draft"
             aria-label="消息输入框"
-            :disabled="session?.archived"
+            :disabled="session?.archived || store.loading || !store.initialized"
             placeholder="输入你的任务或问题，让我们一起开始…"
             :maxlength="20000"
             rows="2"
@@ -507,6 +511,8 @@ async function chooseAgent(id: string) {
                 aria-label="发送消息"
                 :disabled="
                   store.streaming ||
+                  store.loading ||
+                  !store.initialized ||
                   (!draft.trim() && !attachments.length) ||
                   session?.archived ||
                   !agent
@@ -548,7 +554,13 @@ async function chooseAgent(id: string) {
           }}</span>
         </div>
       </div>
-      <div :class="['run-status-card', { running: isCurrentStreaming }]">
+      <div
+        :class="[
+          'run-status-card',
+          latest?.status,
+          { running: isCurrentStreaming },
+        ]"
+      >
         <span>{{
           isCurrentStreaming
             ? "任务正在进行"
@@ -563,6 +575,9 @@ async function chooseAgent(id: string) {
           v-if="isCurrentStreaming"
           :size="17"
           class="spin"
+        /><X v-else-if="latest?.status === 'failed'" :size="17" /><Square
+          v-else-if="latest?.status === 'cancelled'"
+          :size="17"
         /><CircleCheck v-else :size="17" />
       </div>
       <div class="run-details">
@@ -574,8 +589,15 @@ async function chooseAgent(id: string) {
           <span>模型</span><strong>{{ model?.model || "默认配置" }}</strong>
         </div>
         <div>
-          <span>工具调用</span
-          ><strong>{{ latest?.tools.length || 0 }} 次</strong>
+          <span>{{
+            latest?.budget ? "工具准入次数" : "过程记录"
+          }}</span><strong>{{
+            latest?.budget
+              ? latest.budget.tool_calls + " 次"
+              : latest?.tools.length
+                ? latest.tools.length + " 条请求记录"
+                : "未保留过程记录"
+          }}</strong>
         </div>
         <div v-if="elapsed !== null">
           <span>已用时间</span><strong>{{ elapsed }} 秒</strong>
@@ -612,7 +634,7 @@ async function chooseAgent(id: string) {
             <p>
               {{
                 latest?.tools.length
-                  ? `${latest.tools.filter((t) => t.status === "completed").length} / ${latest.tools.length} 个工具已完成`
+                  ? `完成 ${latest.tools.filter((t) => t.status === "completed").length} · 拦截 ${latest.tools.filter((t) => t.status === "blocked").length} · 失败 ${latest.tools.filter((t) => t.status === "failed").length}`
                   : "按需调用可用工具"
               }}
             </p>
@@ -663,3 +685,15 @@ async function chooseAgent(id: string) {
     </aside>
   </div>
 </template>
+<style scoped>
+.run-status-card.failed {
+  background: #fff2f2;
+  color: #a2525b;
+  border-color: #edcdd0;
+}
+.run-status-card.cancelled {
+  background: #f3f4f6;
+  color: #69747c;
+  border-color: #dce0e4;
+}
+</style>

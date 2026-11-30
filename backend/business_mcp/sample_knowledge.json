@@ -1,0 +1,5 @@
+[
+  {"id":"harness-overview","title":"Agent Harness 简介","content":"AgentCore 复用 nanobot Runtime。工具准入、预算和循环检测在实际执行路径中生效；普通观察失败不应授予权限。此文档是公开演示知识。"},
+  {"id":"context-isolation","title":"上下文与数据作用域","content":"共享 Agent 的私有会话、记忆和工具结果按用户隔离。管理员显式发布的共享知识可供授权用户读取。不要将私密对话自动发布为共享知识。"},
+  {"id":"mcp-governance","title":"MCP 工具治理","content":"服务连接复用原生 MCPProvider。工具、资源和提示按稳定服务 ID 与原始能力分别授权。发现、重连和实际执行都应保留治理；本示例只提供只读查询。"}
+]

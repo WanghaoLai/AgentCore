@@ -847,13 +847,19 @@ class ContextGovernor:
             return result
 
         def persist_text(text: str, call_id: str) -> str:
-            content = maybe_persist_tool_result(
-                config.workspace,
-                config.session_key,
-                call_id,
-                text,
-                max_chars=config.max_tool_result_chars,
-            )
+            try:
+                content = maybe_persist_tool_result(
+                    config.workspace,
+                    config.session_key,
+                    call_id,
+                    text,
+                    max_chars=config.max_tool_result_chars,
+                )
+            except Exception:
+                # Bound each text block on storage failure without converting
+                # multimodal content to str or returning its unbounded source.
+                logger.warning("Tool result persistence unavailable; using bounded text")
+                return truncate_text(text, config.max_tool_result_chars)
             # Persisted references must retain their complete paths.
             return truncate_text(content, config.max_tool_result_chars) if config.workspace is None else content
 

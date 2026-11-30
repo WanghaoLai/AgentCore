@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import AbstractContextManager
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
-from nanobot.bus.events import InboundMessage
+if TYPE_CHECKING:
+    from nanobot.bus.events import InboundMessage
 
 
 class ExecutionControlError(RuntimeError):
-    """An input control operation failed."""
+    """An execution control operation failed and must not be retried."""
 
 
 class ExecutionScope(Protocol):

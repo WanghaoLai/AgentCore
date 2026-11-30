@@ -1,52 +1,73 @@
 import asyncio
-import sys
-from types import ModuleType
 
 from app import main
+from app.runtime.types import RunRequest, RuntimeConfig
 
 
-def test_startup_redacts_config_credentials_and_shutdown_closes_bot(
-    sdk, monkeypatch, tmp_path
+def test_actual_sdk_startup_uses_project_home_without_global_config(
+    monkeypatch, tmp_path
 ):
     async def scenario():
-        closed = False
+        from nanobot.config.home import get_selected_home_path, set_home_path
 
-        class Bot:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
-                nonlocal closed
-                closed = True
-
-            async def run(self, message, **kwargs):
-                return sdk.RunResult(content="config-secret env-secret")
-
-        class Nanobot:
-            @classmethod
-            def from_config(cls, *, workspace):
-                assert workspace == tmp_path / "workspace"
-                assert workspace.is_dir()
-                return Bot()
-
-        class Config:
-            def model_dump(self):
-                return {"tools": {"mcp": {"headers": {"X-Key": "config-secret"}}}}
-
-        loader = ModuleType("nanobot.config.loader")
-        loader.load_config = Config
-        loader.resolve_config_env_vars = lambda config: config
-        monkeypatch.setitem(sys.modules, loader.__name__, loader)
-        monkeypatch.setattr(sys.modules["nanobot"], "Nanobot", Nanobot, raising=False)
-        monkeypatch.setattr(main, "WORKSPACE", tmp_path / "workspace")
-        monkeypatch.setenv("AGENTCORE_TEST_API_KEY", "env-secret")
+        previous = get_selected_home_path()
         monkeypatch.setenv("DB_ENABLED", "false")
-        async with main.lifespan(main.app):
-            result = await main.app.state.runtime.run(
-                main.RunRequest("hello", "session")
+        monkeypatch.setenv("HARNESS", '{"enabled":true}')
+        monkeypatch.setattr(
+            main,
+            "Settings",
+            lambda: __import__("app.settings", fromlist=["Settings"]).Settings(
+                data_dir=tmp_path
+            ),
+        )
+        try:
+            async with main.lifespan(main.app):
+                assert main.app.state.sdk_version == "0.4.1"
+                assert main.app.state.db_sessions is None
+                assert main.app.state.runtime.harness.enabled
+                assert not list(tmp_path.rglob("config.json"))
+                assert (tmp_path / "jwt.key").stat().st_mode & 0o777 == 0o600
+        finally:
+            set_home_path(previous)
+
+    asyncio.run(scenario())
+
+
+def test_actual_sdk_config_disables_dangerous_tools_and_applies_prompt(
+    monkeypatch, tmp_path
+):
+    from app.runtime.configured import ConfiguredNanobotRuntime
+
+    async def scenario():
+        monkeypatch.setenv("TEST_MODEL_API_KEY", "private-test-model-key")
+        config = RuntimeConfig(
+            "tenant",
+            "agent",
+            "openai",
+            "test-model",
+            credential_ref="env:TEST_MODEL_API_KEY",
+            system_prompt="Answer in concise Chinese.",
+        )
+        runtime = ConfiguredNanobotRuntime(tmp_path)
+        async with runtime.adapter(
+            RunRequest("hello", "session", config=config, user_id="owner")
+        ) as adapter:
+            bot = adapter.bot
+            # Inspection verifies the actual SDK assembly; platform code uses only public APIs.
+            assert not {"exec", "write_file", "edit_file", "cli_apps"}.intersection(
+                bot._loop.tools.tool_names
             )
-            assert result.content == "[REDACTED] [REDACTED]"
-            assert not closed
-        assert closed
+            assert bot.runtime.model == "test-model"
+            assert (
+                "Answer in concise Chinese." in bot._loop.context.build_system_prompt()
+            )
+            assert "private-test-model-key" not in str(
+                [
+                    file.read_text(errors="ignore")
+                    for file in tmp_path.rglob("*")
+                    if file.is_file()
+                ]
+            )
+        assert not runtime._lock.locked()
 
     asyncio.run(scenario())

@@ -1,7 +1,8 @@
-"""POST SSE transport with heartbeats and deterministic disconnect cleanup."""
+"""SSE framing and deterministic disconnect cleanup."""
 
 import asyncio
 import json
+import re
 from contextlib import suppress
 from dataclasses import asdict
 
@@ -13,7 +14,14 @@ from app.runtime.types import RunEvent, RunRequest
 
 
 def encode_sse(event: RunEvent) -> str:
-    return f"event: {event.type}\ndata: {json.dumps(asdict(event), ensure_ascii=False)}\n\n"
+    return encode_sse_payload(event.type, asdict(event))
+
+
+def encode_sse_payload(kind: str, payload: dict, *, event_id: int | None = None) -> str:
+    if not re.fullmatch(r"[a-z0-9_.-]{1,64}", kind):
+        raise ValueError("Invalid SSE event type")
+    prefix = f"id: {event_id}\n" if event_id is not None else ""
+    return f"{prefix}event: {kind}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
 async def event_stream(
@@ -48,16 +56,20 @@ async def event_stream(
                 await source.aclose()
 
 
-class ChatStreamingResponse(StreamingResponse):
+class EventStreamingResponse(StreamingResponse):
     media_type = "text/event-stream"
 
-    def __init__(self, content, status_code: int = 200):
+    def __init__(
+        self, content, status_code: int = 200, on_close=None, *, no_store=False
+    ):
+        self.on_close = on_close
         super().__init__(
             content,
             status_code=status_code,
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache, no-transform",
+                "Cache-Control": ("no-store, " if no_store else "")
+                + "no-cache, no-transform",
                 "X-Accel-Buffering": "no",
                 "X-Content-Type-Options": "nosniff",
             },
@@ -82,4 +94,12 @@ class ChatStreamingResponse(StreamingResponse):
         finally:
             # Also close a generator suspended at yield when a socket write fails.
             with anyio.CancelScope(shield=True):
-                await self.body_iterator.aclose()
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    if self.on_close is not None:
+                        await self.on_close()
+
+
+class ChatStreamingResponse(EventStreamingResponse):
+    """SSE whose disconnect closes out the request-scoped chat run."""

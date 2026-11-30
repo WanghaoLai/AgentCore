@@ -33,6 +33,18 @@ export const router = createRouter({
           meta: { title: "会话历史" },
         },
         {
+          path: "tasks",
+          name: "tasks",
+          component: () => import("@/views/TasksView.vue"),
+          meta: { title: "任务中心" },
+        },
+        {
+          path: "tasks/:taskId",
+          name: "task-detail",
+          component: () => import("@/views/TaskDetailView.vue"),
+          meta: { title: "执行详情" },
+        },
+        {
           path: "agents",
           name: "agents",
           component: () => import("@/views/AgentsView.vue"),
@@ -50,6 +62,12 @@ export const router = createRouter({
           component: () => import("@/views/ProfileView.vue"),
           meta: { title: "个人中心" },
         },
+        {
+          path: "capabilities",
+          name: "capabilities",
+          component: () => import("@/views/CapabilitiesView.vue"),
+          meta: { title: "能力与技能" },
+        },
       ],
     },
     {
@@ -60,8 +78,9 @@ export const router = createRouter({
     },
   ],
 });
-router.beforeEach((to) => {
+router.beforeEach(async (to) => {
   const auth = useAuthStore();
+  await auth.restore();
   if (to.name !== "login" && !auth.authenticated)
     return { name: "login", query: { redirect: to.fullPath } };
   if (to.name === "login" && auth.authenticated) return { name: "workbench" };

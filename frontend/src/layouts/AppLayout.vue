@@ -9,6 +9,7 @@ import {
   Boxes,
   Database,
   History,
+  ListTodo,
   Plus,
   Search,
   X,
@@ -25,6 +26,8 @@ import {
 } from "lucide-vue-next";
 import { useAuthStore } from "@/stores/auth";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { useTasksStore } from "@/stores/tasks";
+import { authApi } from "@/api";
 const auth = useAuthStore(),
   workspace = useWorkspaceStore(),
   route = useRoute(),
@@ -37,8 +40,10 @@ const collapsed = ref(false),
 const links = [
   { path: "/overview", title: "系统概览", icon: LayoutDashboard },
   { path: "/workbench", title: "Agent 工作台", icon: MessageSquare },
+  { path: "/tasks", title: "任务中心", icon: ListTodo },
   { path: "/agents", title: "Agent 管理", icon: Boxes },
   { path: "/models", title: "模型配置", icon: Database },
+  { path: "/capabilities", title: "能力与技能", icon: Settings },
   { path: "/sessions", title: "会话历史", icon: History },
 ];
 const filtered = computed(() =>
@@ -111,7 +116,16 @@ async function logout() {
     }
   }
   workspace.reset();
+  if (auth.mode === "api") {
+    try {
+      await authApi.logout();
+    } catch {
+      ElMessage.error("退出未完成，请检查连接后重试。");
+      return;
+    }
+  }
   auth.logout();
+  useTasksStore().reset();
   await router.replace("/login");
 }
 function menuCommand(command: string) {
@@ -163,6 +177,10 @@ function menuCommand(command: string) {
             :key="link.path"
             :to="link.path"
             class="nav-item"
+            :class="{
+              'router-link-active':
+                link.path === '/tasks' && route.name === 'task-detail',
+            }"
             :aria-label="link.title"
             :title="link.title"
             @click="mobileOpen = false"
