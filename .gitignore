@@ -1,40 +1,28 @@
-# macOS
-.DS_Store
-
-# IDE
-.idea/
-.vscode/
-*.swp
+# Reference repositories
+references/
 
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-
-# Virtual environments
 .venv/
-venv/
-env/
-
-# Packaging / build
-build/
-dist/
-*.egg-info/
-.eggs/
-
-# Testing / coverage
 .pytest_cache/
-.coverage
-coverage.xml
-htmlcov/
+.ruff_cache/
 
-# Jupyter
-.ipynb_checkpoints/
+# Frontend
+node_modules/
+dist/
 
-# Environment / secrets
+# Environment variables
 .env
 .env.*
+!.env.example
 
-# Logs
+# Runtime data
+.local/
+*.sqlite3
 *.log
+
+# IDE
+.idea/
+.vscode/
+.DS_Store
