@@ -30,9 +30,17 @@ const agentNames = computed(
 const dialog = ref(false),
   agentId = ref(""),
   prompt = ref(""),
+  workflowKey = ref(""),
   submitting = ref(false),
   submitError = ref("");
-let previous: { agentId: string; message: string; key: string } | undefined;
+const selectedWorkflow = computed(() =>
+  tasks.workflows.find(
+    (item) => `${item.workflow_id}:${item.version}` === workflowKey.value,
+  ),
+);
+let previous:
+  | { agentId: string; message: string; workflowKey: string; key: string }
+  | undefined;
 const canSubmit = computed(
   () =>
     auth.mode === "api" &&
@@ -53,6 +61,7 @@ function create() {
   if (!canSubmit.value) return;
   if (!agents.value.some((agent) => agent.id === agentId.value))
     agentId.value = agents.value[0]?.id ?? "";
+  if (!selectedWorkflow.value) workflowKey.value = "";
   submitError.value = "";
   dialog.value = true;
 }
@@ -67,15 +76,36 @@ async function submit() {
     submitting.value
   )
     return;
+  if (workflowKey.value && (!selectedWorkflow.value || message.length > 4000)) {
+    submitError.value =
+      "请选择当前可用的工作流版本，并将分析主题限制在 4000 字符内。";
+    return;
+  }
   const identity = auth.user;
-  if (previous?.agentId !== agentId.value || previous.message !== message) {
-    previous = { agentId: agentId.value, message, key: newId() };
+  if (
+    previous?.agentId !== agentId.value ||
+    previous.message !== message ||
+    previous.workflowKey !== workflowKey.value
+  ) {
+    previous = {
+      agentId: agentId.value,
+      message,
+      workflowKey: workflowKey.value,
+      key: newId(),
+    };
   }
   submitting.value = true;
   submitError.value = "";
   try {
     const task = await submitTask(
-      { agent_id: agentId.value, message },
+      selectedWorkflow.value
+        ? {
+            kind: "workflow",
+            agent_id: agentId.value,
+            workflow: selectedWorkflow.value,
+            input: { topic: message },
+          }
+        : { agent_id: agentId.value, message },
       previous.key,
     );
     if (auth.user !== identity) return;
@@ -228,14 +258,31 @@ async function submit() {
         <p v-if="!agents.length" class="form-note">
           请先在 Agent 管理中启用已配置模型的 Agent。
         </p>
+        <label v-if="tasks.workflows.length || workflowKey">
+          执行方式
+          <select v-model="workflowKey" :disabled="submitting">
+            <option value="">普通 Agent 任务</option>
+            <option
+              v-for="workflow in tasks.workflows"
+              :key="`${workflow.workflow_id}:${workflow.version}`"
+              :value="`${workflow.workflow_id}:${workflow.version}`"
+            >
+              {{ workflow.workflow_id }} · v{{ workflow.version }}
+            </option>
+          </select>
+        </label>
         <label
-          >任务内容
+          >{{ selectedWorkflow ? "分析主题" : "任务内容" }}
           <textarea
             v-model="prompt"
             rows="5"
-            maxlength="20000"
+            :maxlength="selectedWorkflow ? 4000 : 20000"
             :disabled="submitting"
-            placeholder="描述你希望 Agent 完成的任务"
+            :placeholder="
+              selectedWorkflow
+                ? '输入要分析的主题'
+                : '描述你希望 Agent 完成的任务'
+            "
           ></textarea>
         </label>
         <p v-if="submitError" class="form-error" role="alert">

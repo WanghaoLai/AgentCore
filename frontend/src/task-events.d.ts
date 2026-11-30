@@ -14,7 +14,20 @@ export interface TaskEvent {
     reason?: string | null;
     execution_id?: string;
     capability_id?: string;
-    state?: "started" | "succeeded" | "failed_known_no_effect" | "unknown";
+    workflow_id?: string;
+    version?: number;
+    step_id?: string;
+    step_execution_id?: string;
+    state?:
+      | "started"
+      | "running"
+      | "succeeded"
+      | "failed_known_no_effect"
+      | "unknown"
+      | "failed"
+      | "interrupted"
+      | "reserved"
+      | "settled";
   };
 }
 

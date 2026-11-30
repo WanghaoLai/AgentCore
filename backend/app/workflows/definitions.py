@@ -37,7 +37,6 @@ class WorkflowDefinition(WorkflowRef):
     def validate_sequence(self):
         seen: set[str] = set()
         previous: tuple[str, ...] = ()
-        agent_steps = 0
         for step in self.steps:
             if step.step_id in seen:
                 raise ValueError("Duplicate workflow step identifier")
@@ -45,7 +44,4 @@ class WorkflowDefinition(WorkflowRef):
                 raise ValueError("A step must depend on its immediate predecessor")
             seen.add(step.step_id)
             previous = (step.step_id,)
-            agent_steps += step.kind == "agent"
-        if agent_steps > 1:
-            raise ValueError("Multiple agent steps require a task-wide budget")
         return self

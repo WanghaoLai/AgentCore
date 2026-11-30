@@ -4,7 +4,7 @@ import argparse
 import asyncio
 import json
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import timedelta
 
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from app.db.lifecycle import database_resources
 from app.db.session_lifecycle import SessionDeletion
 from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskOutbox, TaskRun, ToolExecution
+from app.db.task_workflow import TaskWorkflow, TaskWorkflowStep
 from app.runtime.lifecycle_storage import StorageUnsafe, directory
 from app.runtime.storage import runtime_parts
 from app.settings import Settings, load_project_environment
@@ -149,12 +150,28 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
                         TaskReview.decision == "close",
                     )
                     .exists(),
+                    select(TaskWorkflow.task_id)
+                    .where(
+                        TaskWorkflow.tenant_id == Task.tenant_id,
+                        TaskWorkflow.task_id == Task.id,
+                    )
+                    .exists(),
                 )
                 .join(TaskRun, TaskRun.task_id == Task.id)
                 .order_by(TaskRun.created_at, TaskRun.id)
                 .limit(limit + 1)
             )
         ).all()
+        step_runtimes = defaultdict(list)
+        if rows:
+            for run_id, runtime_id in await db.execute(
+                select(TaskWorkflowStep.run_id, TaskWorkflowStep.runtime_id).where(
+                    TaskWorkflowStep.run_id.in_([row[6] for row in rows[:limit]]),
+                    TaskWorkflowStep.runtime_id.is_not(None),
+                    TaskWorkflowStep.started_at.is_not(None),
+                )
+            ):
+                step_runtimes[run_id].append(runtime_id)
         deletions = dict(
             (
                 await db.execute(
@@ -166,7 +183,7 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
             .tuples()
             .all()
         )
-    counts = Counter()
+    counts, step_counts = Counter(), Counter()
     for (
         tenant,
         agent,
@@ -180,44 +197,52 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
         unresolved,
         reference,
         review_closed,
+        workflow,
     ) in rows[:limit]:
-        if (
+        protected = (
             status not in TASK_TERMINAL
             or run_status not in TASK_TERMINAL
             or outbox
             or unresolved
             or reference
             or review_closed
-        ):
-            counts["protected"] += 1
-        elif finished is None or finished > cutoff:
-            counts["retained_by_age"] += 1
-        else:
-            try:
-                parts = runtime_parts(tenant, agent, user, task_id=task, run_id=run)
-                with directory(data_dir, *parts):
-                    counts["expired_present"] += 1
-            except FileNotFoundError:
-                counts["expired_missing"] += 1
-            except (OSError, StorageUnsafe, ValueError):
-                counts["unsafe_path"] += 1
+        )
+        runtimes = step_runtimes[run] if workflow else [run]
+        target = step_counts if workflow else counts
+        for runtime_id in runtimes:
+            if protected:
+                target["protected"] += 1
+            elif finished is None or finished > cutoff:
+                target["retained_by_age"] += 1
+            else:
+                try:
+                    parts = runtime_parts(
+                        tenant, agent, user, task_id=task, run_id=runtime_id
+                    )
+                    with directory(data_dir, *parts):
+                        target["expired_present"] += 1
+                except FileNotFoundError:
+                    target["expired_missing"] += 1
+                except (OSError, StorageUnsafe, ValueError):
+                    target["unsafe_path"] += 1
+    categories = dict.fromkeys(
+        (
+            "protected",
+            "retained_by_age",
+            "expired_present",
+            "expired_missing",
+            "unsafe_path",
+        ),
+        0,
+    )
     return {
         "dry_run": True,
         "retention_days": retention_days,
         "observed_at_utc": at.isoformat() + "Z",
         "runs_scanned": min(len(rows), limit),
         "truncated": len(rows) > limit,
-        "run_storage": dict.fromkeys(
-            (
-                "protected",
-                "retained_by_age",
-                "expired_present",
-                "expired_missing",
-                "unsafe_path",
-            ),
-            0,
-        )
-        | dict(counts),
+        "run_storage": categories | dict(counts),
+        "workflow_runtime_storage": categories | dict(step_counts),
         "session_deletions": dict.fromkeys(("pending", "failed", "completed"), 0)
         | deletions,
     }

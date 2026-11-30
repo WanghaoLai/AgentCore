@@ -18,6 +18,7 @@ from app.db.task_schema import (
     TaskRun,
     ToolExecution,
 )
+from app.db.task_workflow import TaskWorkflow
 from app.runtime.types import RunRequest
 from app.tasks.state import (
     RUN_TERMINAL,
@@ -31,6 +32,7 @@ from app.tasks.state import (
     Transition,
     decide_transition,
 )
+from app.workflows.persistence import finish_workflow
 
 TEXT_EVENT_CHARS = 4096
 CHECKPOINT_VERSION = 1
@@ -206,6 +208,8 @@ class TaskRepository:
                 execution.finished_at = now
                 await self.record_tool_boundary(task, run, execution, now)
         was_queued = run.status == RunStatus.QUEUED
+        if decision.run in RUN_TERMINAL and run.status not in RUN_TERMINAL:
+            await finish_workflow(self, task, run, target, decision, now)
         await self._apply(task, run, decision, now)
         if was_queued:
             await self._close_outbox(run)
@@ -344,6 +348,10 @@ class TaskRepository:
         task = await self._lock_task(target)
         if task is None:
             raise TaskConflict("Task is unavailable")
+        if await self.db.get(
+            TaskWorkflow, (task.tenant_id, task.id), with_for_update=True
+        ):
+            raise TaskConflict("Workflow step recovery is unavailable")
         if task.current_generation > target.generation:
             successor = await self.db.scalar(
                 select(TaskRun)

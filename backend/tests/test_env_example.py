@@ -39,6 +39,8 @@ def test_environment_example_parses_real_settings_with_safe_defaults(monkeypatch
     assert settings.harness == HarnessConfig()
     assert not settings.observability_enabled
     assert not settings.durable_tasks_enabled
+    assert not settings.task_workflows_enabled
+    assert settings.task_workflow_max_tokens == 32768
     assert settings.task_redis_url.get_secret_value() == "redis://127.0.0.1:6379/0"
     assert settings.task_redelivery_s < settings.task_queue_timeout_s
     assert settings.task_heartbeat_s == 5

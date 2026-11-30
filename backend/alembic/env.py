@@ -5,6 +5,7 @@ from app.db import (  # noqa: F401 - Register lifecycle and review metadata.
     session_lifecycle,
     task_review,
     task_schema,
+    task_workflow,
 )
 from app.db.async_engine import create_engine
 from app.db.settings import DatabaseSettings

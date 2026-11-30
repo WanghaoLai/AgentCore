@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from app.db.settings import DatabaseSettings
 
-SCHEMA_REVISION = "0008_task_review"
+SCHEMA_REVISION = "0009_task_workflow"
 
 
 class DatabaseRevisionError(RuntimeError):

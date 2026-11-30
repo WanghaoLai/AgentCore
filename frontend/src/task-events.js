@@ -3,6 +3,7 @@ import { readSse, SseFormatError, SseReadError } from "./sse.js";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const decimal = /^(0|[1-9][0-9]{0,19})$/;
 const maxId = 2n ** 64n - 1n;
+const name = /^[a-z][a-z0-9_-]{0,63}$/;
 const terminalStates = new Set([
   "succeeded",
   "failed",
@@ -30,6 +31,12 @@ const eventTypes = new Set([
   "task.retry_queued",
   "task.native_turn_persisted",
   "task.review_closed",
+  "task.workflow_submitted",
+  "task.workflow_budget_updated",
+  "task.step_started",
+  "task.step_succeeded",
+  "task.step_failed",
+  "task.step_interrupted",
   "tool.execution_started",
   "tool.execution_succeeded",
   "tool.execution_failed_known_no_effect",
@@ -45,6 +52,33 @@ const toolStates = new Set([
 function validEventData(event) {
   const data = event.data;
   if (event.type === "text.delta") return typeof data.delta === "string";
+  if (event.type === "task.workflow_submitted") {
+    return (
+      !Object.hasOwn(data, "task_status") &&
+      typeof data.workflow_id === "string" &&
+      name.test(data.workflow_id) &&
+      Number.isSafeInteger(data.version) &&
+      data.version > 0 &&
+      data.version <= 2 ** 32 - 1
+    );
+  }
+  if (event.type === "task.workflow_budget_updated") {
+    return (
+      !Object.hasOwn(data, "task_status") &&
+      uuid.test(data.step_execution_id) &&
+      ["reserved", "settled", "unknown"].includes(data.state)
+    );
+  }
+  if (event.type.startsWith("task.step_")) {
+    const phase = event.type.slice("task.step_".length);
+    return (
+      !Object.hasOwn(data, "task_status") &&
+      uuid.test(data.step_execution_id) &&
+      typeof data.step_id === "string" &&
+      name.test(data.step_id) &&
+      data.state === (phase === "started" ? "running" : phase)
+    );
+  }
   if (event.type.startsWith("tool.execution_")) {
     return (
       toolStates.has(data.state) &&

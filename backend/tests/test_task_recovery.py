@@ -111,6 +111,8 @@ class Provider(LLMProvider):
 
     async def chat(self, messages, tools=None, **kwargs):
         assert not tools
+        if phase == "workflow_model":
+            await pause()
         return LLMResponse(
             content="child response",
             usage=LLMUsage.reported(input_tokens=2, output_tokens=3, total_tokens=5),

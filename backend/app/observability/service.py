@@ -159,6 +159,10 @@ class RunTrace:
             self.metadata["task_id"] = task_id
             if generation := task_generation(request.task_generation):
                 self.metadata["task_generation"] = generation
+            if task_run_id := identifier(request.task_run_id):
+                self.metadata["task_run_id"] = task_run_id
+            if step_execution_id := identifier(request.step_execution_id):
+                self.metadata["step_execution_id"] = step_execution_id
         self.user_id = alias(service.key, request.user_id) if request.user_id else None
         if service.client is not None:
             try:

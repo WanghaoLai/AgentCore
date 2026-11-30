@@ -204,7 +204,7 @@ def test_multiple_agent_steps_rejected_even_if_definition_was_copied(sample):
         step_id="extra", kind="agent", executor_id="agent", depends_on=("validate",)
     )
     changed = definition.model_copy(update={"steps": (*definition.steps, extra)})
-    with pytest.raises(ValidationError, match="task-wide budget"):
+    with pytest.raises(ValueError, match="task-wide budget"):
         WorkflowRegistry([changed], sample[1])
 
 

@@ -25,6 +25,7 @@ from app.db.task_schema import (
     ToolExecution,
 )
 from app.db.task_schema_v1 import TASK_TABLE_NAMES
+from app.db.task_workflow import TaskWorkflow
 from app.tasks.repository import RunTarget, TaskRepository, TaskSubmission
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason, TaskStatus
 from sqlalchemy import func, insert, inspect, select, text, update
@@ -178,6 +179,62 @@ def test_empty_mysql_migration_roundtrip_and_metadata(database_factory):  # noqa
 
 
 @pytest.mark.asyncio
+async def test_workflow_upgrade_preserves_0008_task_and_guards_down_revision(
+    database_factory,  # noqa: F811
+):
+    prior = "0008_task_review"
+    with database_factory() as (engine, name):
+        with engine.begin() as connection:
+            command.upgrade(migration_config(connection), prior)
+            graph = create_graph(connection, durable=True)
+        async_engine = async_for(name)
+        try:
+            async with session_factory(async_engine).begin() as db:
+                run = await TaskRepository(db).create(task_submission(graph))
+            with engine.begin() as connection:
+                config = migration_config(connection)
+                command.upgrade(config, "head")
+                assert (
+                    connection.scalar(
+                        select(Task.config_version).where(Task.id == run.task_id)
+                    )
+                    == 1
+                )
+                assert (
+                    connection.scalar(select(func.count()).select_from(TaskWorkflow))
+                    == 0
+                )
+                command.downgrade(config, prior)
+                assert not inspect(connection).has_table("task_workflows")
+                command.upgrade(config, "head")
+                connection.execute(
+                    insert(TaskWorkflow).values(
+                        tenant_id=run.tenant_id,
+                        task_id=run.task_id,
+                        workflow_id="fixture",
+                        version=1,
+                        definition_digest="a" * 64,
+                        input_digest="b" * 64,
+                        executor_revisions={"agent": "1"},
+                        max_model_attempts=1,
+                        max_tool_calls=0,
+                        max_tokens=8,
+                    )
+                )
+            with engine.begin() as connection:
+                with pytest.raises(
+                    RuntimeError, match="Durable workflow records require"
+                ):
+                    command.downgrade(migration_config(connection), prior)
+                assert (
+                    connection.scalar(select(func.count()).select_from(TaskWorkflow))
+                    == 1
+                )
+        finally:
+            await async_engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
     database_factory,  # noqa: F811
 ):
@@ -219,7 +276,10 @@ async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
                     == SCHEMA_REVISION
                 )
                 assert set(inspect(connection).get_table_names()) == previous_tables | {
-                    "task_reviews"
+                    "task_reviews",
+                    "task_workflows",
+                    "task_workflow_steps",
+                    "task_workflow_reservations",
                 }
                 assert (
                     connection.execute(select(SessionDeletion)).one() == deletion_audit

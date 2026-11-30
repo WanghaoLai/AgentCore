@@ -10,7 +10,7 @@ import ToolTimeline from "@/components/ToolTimeline.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { TaskRun, ToolCall } from "@/types";
+import type { TaskRun, ToolCall, WorkflowStep } from "@/types";
 import { taskReason, taskTime } from "@/utils/tasks";
 
 const auth = useAuthStore(),
@@ -30,6 +30,19 @@ const selectedRun = computed(() =>
       item.generation === (selectedGeneration.value ?? task.value?.generation),
   ),
 );
+const workflowSteps = computed(
+  () =>
+    task.value?.steps?.filter(
+      (step) => step.run_id === selectedRun.value?.id,
+    ) ?? [],
+);
+const stepStates: Record<WorkflowStep["state"], string> = {
+  pending: "待执行",
+  running: "执行中",
+  succeeded: "已提交",
+  failed: "失败",
+  interrupted: "已中断",
+};
 const visiblePrompt = computed(
   () => tasks.messages.find((message) => message.role === "user")?.content,
 );
@@ -67,6 +80,11 @@ const activityNames: Record<string, string> = {
   "task.timed_out": "任务超时",
   "task.cancelled": "任务已取消",
   "task.review_closed": "核对已结束",
+  "task.workflow_submitted": "工作流已提交",
+  "task.step_started": "步骤开始",
+  "task.step_succeeded": "步骤结果已提交",
+  "task.step_failed": "步骤失败",
+  "task.step_interrupted": "步骤中断",
 };
 const activity = computed(() =>
   tasks.activity
@@ -258,6 +276,62 @@ async function copyTrace(trace: string) {
         </dl>
       </section>
       <section
+        v-if="task.workflow && task.budget"
+        class="surface task-section"
+        aria-labelledby="task-workflow"
+      >
+        <h2 id="task-workflow">工作流步骤</h2>
+        <p class="task-muted">
+          {{ task.workflow.workflow_id }} · v{{ task.workflow.version }}
+        </p>
+        <ol class="task-events">
+          <li v-for="step in workflowSteps" :key="step.id">
+            <span
+              >{{ step.step_id }}
+              <small>{{ stepStates[step.state] }}</small></span
+            >
+            <button
+              v-if="step.trace_id"
+              type="button"
+              class="icon-button"
+              :aria-label="`复制 ${step.step_id} 的 Trace ID`"
+              @click="copyTrace(step.trace_id)"
+            >
+              <Copy :size="15" />
+            </button>
+          </li>
+        </ol>
+        <h3>任务级累计预算</h3>
+        <dl class="task-facts">
+          <div>
+            <dt>模型尝试</dt>
+            <dd>
+              {{ task.budget.model_attempts }} /
+              {{ task.budget.max_model_attempts }}
+            </dd>
+          </div>
+          <div>
+            <dt>工具调用</dt>
+            <dd>
+              {{ task.budget.tool_calls }} / {{ task.budget.max_tool_calls }}
+            </dd>
+          </div>
+          <div>
+            <dt>已扣 Token</dt>
+            <dd>
+              {{ task.budget.tokens_charged }} / {{ task.budget.max_tokens }}
+            </dd>
+          </div>
+          <div v-if="task.budget.in_flight || task.budget.unknown">
+            <dt>用量回执</dt>
+            <dd>
+              {{ task.budget.in_flight }} 项待结算 ·
+              {{ task.budget.unknown }} 项未知
+            </dd>
+          </div>
+        </dl>
+      </section>
+      <section
         v-if="task.reviews?.length"
         class="surface task-section"
         aria-labelledby="task-reviews"
@@ -277,7 +351,7 @@ async function copyTrace(trace: string) {
         <div class="task-left">
           <section class="surface task-section" aria-labelledby="task-output">
             <h2 id="task-output">任务结果</h2>
-            <div v-if="visiblePrompt" class="task-prompt">
+            <div v-if="visiblePrompt && !task.workflow" class="task-prompt">
               <strong>提交内容</strong>
               <p>{{ visiblePrompt }}</p>
             </div>
@@ -310,7 +384,9 @@ async function copyTrace(trace: string) {
               <li v-for="event in activity" :key="event.seq">
                 <span
                   >{{ activityNames[event.type] }}
-                  <small>第 {{ event.generation }} 次</small></span
+                  <small>{{
+                    event.data.step_id || `第 ${event.generation} 次`
+                  }}</small></span
                 >
                 <time :datetime="event.created_at">{{
                   taskTime(event.created_at)

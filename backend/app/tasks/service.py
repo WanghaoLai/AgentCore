@@ -9,6 +9,7 @@ from functools import partial
 from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
@@ -37,6 +38,8 @@ from app.tasks.state import (
     TaskStatus,
     ToolOutcomeUnresolved,
 )
+from app.workflows.catalog import canonical_json, manifest, validate_input
+from app.workflows.persistence import create_workflow, workflow_view
 
 
 class TaskInputUnavailable(TaskConflict):
@@ -112,18 +115,36 @@ async def submit_task(
 ):
     require_write(identity)
     agent_id = str(payload.agent_id)
+    ref = getattr(payload, "workflow", None)
+    workflow = None
+    if ref is not None:
+        try:
+            workflow = manifest(ref)
+            message = canonical_json(validate_input(workflow[0], payload.input))
+        except KeyError:
+            raise HTTPException(404, "Workflow version is unavailable") from None
+        except ValidationError:
+            raise HTTPException(422, "Invalid workflow input") from None
+        request_type = "workflow-submit-v1"
+        request_contents = (ref.workflow_id, ref.version, message)
+    else:
+        message = payload.message
+        request_type = "task-submit-v1"
+        request_contents = (message,)
     digest = _digest(
         signing_key,
-        "task-submit-v1",
+        request_type,
         identity.tenant_id,
         identity.user_id,
         agent_id,
-        payload.message,
+        *request_contents,
     )
     existing = await _existing(db, identity, idempotency_key, digest)
     if existing is not None:
         return existing
     require_task_admission(settings.task_submissions_paused)
+    if workflow and not settings.task_workflows_enabled:
+        raise HTTPException(404, {"code": "task_workflows_disabled"})
 
     from app.harness.managers import MCPConfigError
 
@@ -137,10 +158,10 @@ async def submit_task(
         ) from None
     task_id, session_id = str(uuid4()), str(uuid4())
     sealed = vault.encrypt_task_input(
-        payload.message, tenant=identity.tenant_id, owner=identity.user_id, task=task_id
+        message, tenant=identity.tenant_id, owner=identity.user_id, task=task_id
     )
     redactor = TextRedactor(secrets | credential_values(dict(os.environ)) | {key})
-    visible = redactor.redact(payload.message)
+    visible = ref.workflow_id if workflow else redactor.redact(message)
     submitted_at = now()
     session = ChatSession(
         id=session_id,
@@ -156,7 +177,8 @@ async def submit_task(
     db.add(session)
     try:
         await db.flush()
-        run = await TaskRepository(db).create(
+        repo = TaskRepository(db)
+        run = await repo.create(
             TaskSubmission(
                 task_id=task_id,
                 tenant_id=identity.tenant_id,
@@ -171,13 +193,15 @@ async def submit_task(
                 config_version=2,
                 config_ref=model_id,
                 config_digest=fingerprint,
-                max_runs=settings.task_max_runs,
+                max_runs=1 if workflow else settings.task_max_runs,
                 timeout=timedelta(
                     seconds=settings.task_queue_timeout_s + settings.task_run_timeout_s
                 ),
                 queue_timeout=timedelta(seconds=settings.task_queue_timeout_s),
             )
         )
+        if workflow:
+            await create_workflow(repo, run, *workflow, message, signing_key, settings)
         db.add_all(
             [
                 Message(
@@ -406,13 +430,15 @@ async def task_detail(db, identity, task_id):
             )
         )
     current = runs[-1]
+    workflow = await workflow_view(db, task, runs)
     reviews = await db.scalars(
         select(TaskReview)
         .where(TaskReview.tenant_id == task.tenant_id, TaskReview.task_id == task.id)
         .order_by(TaskReview.generation)
     )
     retry_available = (
-        task.status == TaskStatus.NEEDS_REVIEW
+        not workflow
+        and task.status == TaskStatus.NEEDS_REVIEW
         and task.stop_intent is None
         and task.current_generation < task.max_runs
         and current.reason in {TaskReason.LEASE_EXPIRED, TaskReason.WORKER_SHUTDOWN}
@@ -427,6 +453,7 @@ async def task_detail(db, identity, task_id):
     )
     return {
         **submission_view(task),
+        **workflow,
         "title": title,
         **fields(
             task,

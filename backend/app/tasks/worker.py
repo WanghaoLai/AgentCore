@@ -15,6 +15,7 @@ from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db.lifecycle import database_resources
+from app.db.task_workflow import TaskWorkflow
 from app.observability import Observability
 from app.runtime.configured import ConfiguredNanobotRuntime, resolved_key
 from app.runtime.privacy import credential_values
@@ -28,6 +29,7 @@ from app.tasks.service import TaskInputUnavailable, execution_request, project_a
 from app.tasks.state import RunStatus, TaskAction, TaskConflict, TaskReason
 from app.tasks.supervision import RunSupervisor
 from app.tasks.tool_executions import ToolLedger
+from app.workflows.durable import execute_workflow, load_workflow
 
 logger = logging.getLogger(__name__)
 
@@ -135,12 +137,20 @@ class TaskExecutor:
                 vault=self.vault,
                 signing_key=self.signing_key,
             )
+            metadata = await db.get(TaskWorkflow, (run.tenant_id, run.task_id))
+            workflow = (
+                await load_workflow(db, run, request, metadata, self.signing_key)
+                if metadata is not None
+                else None
+            )
         control.ensure_active()
         async with self.sessions.begin() as db:
             await TaskRepository(db).mark_external_start(
                 control.target, worker_id=self.worker_id
             )
         control.ensure_active()
+        if workflow is not None:
+            return await execute_workflow(self, control, request, workflow)
 
         async def native_turn_persisted():
             try:

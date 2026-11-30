@@ -125,6 +125,8 @@ def sanitize_span(span, key):
             "langfuse.trace.metadata.agent_id",
             "langfuse.trace.metadata.tenant_id",
             "langfuse.trace.metadata.task_id",
+            "langfuse.trace.metadata.task_run_id",
+            "langfuse.trace.metadata.step_execution_id",
         } and (clean := identifier(value)):
             attrs[name] = clean
         if (

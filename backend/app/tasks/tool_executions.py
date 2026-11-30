@@ -31,12 +31,24 @@ class ToolInvocation:
 
 
 class ToolLedger:
-    def __init__(self, sessions, target, worker_id, signing_key, ensure_active):
+    def __init__(
+        self,
+        sessions,
+        target,
+        worker_id,
+        signing_key,
+        ensure_active,
+        *,
+        runtime_id=None,
+        workflow_budget=None,
+    ):
         self.sessions = sessions
         self.target = target
         self.worker_id = worker_id
         self.signing_key = signing_key.encode()
         self.ensure_active = ensure_active
+        self.runtime_id = runtime_id
+        self.workflow_budget = workflow_budget
 
     def _digest(self, purpose, *values):
         payload = json.dumps(
@@ -99,7 +111,7 @@ class ToolLedger:
             task, run, now = await repo.check_external_admission(
                 self.target, worker_id=self.worker_id, for_new_work=True
             )
-            invocation_id = str(uuid5(UUID(run.id), call_id))
+            invocation_id = str(uuid5(UUID(self.runtime_id or run.id), call_id))
             base = select(ToolExecution).where(
                 ToolExecution.tenant_id == task.tenant_id
             )
@@ -172,6 +184,10 @@ class ToolLedger:
                 state="started",
                 started_at=now,
             )
+            if self.workflow_budget is not None:
+                await self.workflow_budget.reserve(
+                    repo, task, run, execution.id, kind="tool"
+                )
             db.add(execution)
             await repo.record_tool_boundary(task, run, execution, now)
             return execution
@@ -194,6 +210,17 @@ class ToolLedger:
                 )
                 if execution is None:
                     raise TaskConflict("Tool execution is unavailable")
+                if self.workflow_budget is not None:
+                    await self.workflow_budget.settle(
+                        repo,
+                        task,
+                        run,
+                        now,
+                        execution.id,
+                        kind="tool",
+                        used=0,
+                        unknown=state == "unknown",
+                    )
                 execution.state = state
                 execution.finished_at = now
                 await repo.record_tool_boundary(task, run, execution, now)

@@ -2,7 +2,7 @@
 
 本文记录 2026 年 11 月 30 日 Phase 4.5 的核查结果。验收前源码基准为 `84d9587`，FastAPI 应用声明版本为 `0.1.0`。 [Phase 4 最终验收](phase4/Phase_4_5_Final_Acceptance.md)
 
-Phase 5.1 增加了服务端内部的版本化顺序工作流协议。受控样例验证了步骤授权、输入输出校验及现有持久 Runtime 的复用。Phase 5.2 将接入现有 Worker、持久步骤状态和任务级累计预算。 [Phase 5.1 契约与验收](phase5/Phase_5_1_Workflow_Execution_Contract.md)
+Phase 5.2 已将受控顺序工作流接入现有 Worker。工作流步骤与加密输出按事务提交，模型与工具在实际调用前使用持久任务级预算。受控 v2 流程包含两个隔离的 Agent Step，可在任务中心查看步骤及累计预算。 [Phase 5.2 契约与验收](phase5/Phase_5_2_Durable_Workflow_Integration.md)
 
 AgentCore 是以 nanobot 为执行内核的 Agent 管理与任务运行平台，面向本地可信开发环境。平台提供用户与租户管理、模型与 Agent 配置、流式对话工作台、Harness 执行治理、MCP 和 Skill 管理、持久任务中心及 Langfuse 可观测性。
 
@@ -42,7 +42,7 @@ Vue 工作台 → FastAPI 聊天接口 → 身份、会话及模型检查
 
 ### 会话与消息
 
-MySQL 保存业务会话、用户可见消息和状态。nanobot 在本地保存原生上下文。运行目录按租户、Agent 和用户划分，持久任务再按任务和 Run 隔离。活跃会话的原生历史缺失时，可从已授权的可见消息限量恢复。普通会话删除先提交意图，再在工作区锁下清理受支持的原生历史，最后结算 MySQL 会话与消息；失败可以重试。共享长期 Memory、Workspace 和持久任务资源独立保留。当前源码迁移头为 `0008_task_review`，本机业务库只读核查为 `0007_session_lifecycle`。 [存储映射](../backend/app/runtime/storage.py) · [会话删除](../backend/app/services/session_lifecycle.py) · [迁移](../backend/alembic/versions/0008_task_review.py)
+MySQL 保存业务会话、用户可见消息和状态。nanobot 在本地保存原生上下文。运行目录按租户、Agent 和用户划分，持久任务再按任务和 Runtime Execution 隔离。活跃会话的原生历史缺失时，可从已授权的可见消息限量恢复。普通会话删除先提交意图，再在工作区锁下清理受支持的原生历史，最后结算 MySQL 会话与消息；失败可以重试。共享长期 Memory、Workspace 和持久任务资源独立保留。当前源码迁移头为 `0009_task_workflow`，本阶段在独立测试库验证迁移。 [存储映射](../backend/app/runtime/storage.py) · [会话删除](../backend/app/services/session_lifecycle.py) · [迁移](../backend/alembic/versions/0009_task_workflow.py)
 
 ### Harness 执行治理
 
@@ -66,7 +66,7 @@ Langfuse 观测关联 Run、Session、Task 和执行代次，记录模型和工�
 
 ## 运行配置与边界
 
-- **功能开关。** 源码默认 `OBSERVABILITY_ENABLED=false`、`DURABLE_TASKS_ENABLED=false`，Harness 的可选调优默认关闭。聊天与任务始终有统一治理，持久任务额外受只读能力和数据围栏限制。 [应用配置](../backend/app/settings.py) · [Harness 默认值](../backend/app/harness/context.py) · [运行组装](../backend/app/runtime/configured.py)
+- **功能开关。** 源码默认 `OBSERVABILITY_ENABLED=false`、`DURABLE_TASKS_ENABLED=false`、`TASK_WORKFLOWS_ENABLED=false`，Harness 的可选调优默认关闭。聊天与任务始终有统一治理，持久任务额外受只读能力和数据围栏限制。 [应用配置](../backend/app/settings.py) · [Harness 默认值](../backend/app/harness/context.py) · [运行组装](../backend/app/runtime/configured.py)
 - **服务组成。** 启动脚本管理前端与 API 进程。启用持久任务时，可联动启动 Relay、Worker 及符合本地启动条件的 Redis。任务就绪涉及 MySQL 迁移、Redis 连接、Relay 和 Worker。项目有独立的任务检查入口。 [启动器](../scripts/dev.py) · [任务检查](../backend/app/tasks/inspection.py)
 - **并发与存储。** 每个 Runtime 实例使用一把执行锁，ARQ Worker 配置为一次运行一个作业。普通聊天启动恢复以跨进程会话文件锁判断运行占用。同一部署需要共享可信本地目录和可靠 POSIX 锁。任务 SSE 按连接轮询 MySQL。 [Runtime 准入](../backend/app/runtime/configured.py) · [Worker](../backend/app/tasks/worker.py) · [聊天恢复](../backend/app/services/chat.py) · [任务事件](../backend/app/tasks/events.py)
 - **SDK 能力覆盖。** nanobot 原生包含多渠道网关、Cron、触发器、模型预设和回退及子 Agent。当前平台运行配置暴露受控的模型与工具子集，其中模型配置为单模型解析，子 Agent 在治理路径中被拦截。 [原生网关](../references/nanobot/nanobot/cli/gateway_runtime.py) · [模型预设与回退](../references/nanobot/nanobot/providers/factory.py) · [平台模型解析](../backend/app/services/runtime_config.py)

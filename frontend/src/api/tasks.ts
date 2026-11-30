@@ -5,7 +5,14 @@ import {
   http,
   reportUnauthorized,
 } from "./http";
-import type { TaskAddress, TaskDetail, TaskStatus, TaskSummary } from "@/types";
+import type {
+  TaskAddress,
+  TaskDetail,
+  TaskStatus,
+  TaskSubmission,
+  TaskSummary,
+  WorkflowRef,
+} from "@/types";
 
 export async function listTasks(
   params: { cursor?: string; status?: TaskStatus },
@@ -16,6 +23,7 @@ export async function listTasks(
       items: TaskSummary[];
       next_cursor: string | null;
       submissions_paused?: boolean;
+      workflows?: WorkflowRef[];
     }>("/tasks", { params, signal })
   ).data;
 }
@@ -28,10 +36,7 @@ export async function getTask(taskId: string, signal: AbortSignal) {
   ).data;
 }
 
-export async function submitTask(
-  payload: { agent_id: string; message: string },
-  key: string,
-) {
+export async function submitTask(payload: TaskSubmission, key: string) {
   return (
     await http.post<TaskAddress>("/tasks", payload, {
       headers: { "Idempotency-Key": key },

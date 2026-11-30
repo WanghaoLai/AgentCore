@@ -270,6 +270,9 @@ class ConfiguredNanobotRuntime:
                         run.tool_execution,
                         run.native_turn_persisted,
                         knowledge,
+                        run.task_run_id,
+                        run.step_execution_id,
+                        run.model_execution,
                     )
                 )
             )
@@ -282,6 +285,15 @@ class ConfiguredNanobotRuntime:
                 and callable(run.model_admission)
                 and callable(run.tool_execution)
                 and run.chat_admission is None
+                and (
+                    run.task_run_id is None
+                    and run.step_execution_id is None
+                    and run.model_execution is None
+                    or valid_id(run.task_run_id)
+                    and valid_id(run.step_execution_id)
+                    and run.task_run_id != run.run_id
+                    and callable(run.model_execution)
+                )
                 and (
                     run.native_turn_persisted is None
                     or callable(run.native_turn_persisted)
@@ -363,6 +375,7 @@ class ConfiguredNanobotRuntime:
                         tool_observer=_tool_observer(trace, controller),
                         mcp_grants=mcp_snapshot.grants if mcp_snapshot else frozenset(),
                         model_admission=run.model_admission,
+                        model_execution=run.model_execution,
                         durable_capabilities=run.task_knowledge.capabilities
                         if run.task_knowledge is not None
                         else None,

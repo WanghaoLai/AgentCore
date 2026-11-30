@@ -67,6 +67,13 @@ class CredentialVault:
             ciphertext, f"agentcore:task-input:v1:{tenant}:{owner}:{task}"
         )
 
+    def encrypt_workflow_output(
+        self, plaintext: str, *, tenant: str, owner: str, task: str, step: str
+    ):
+        return self._encrypt(
+            plaintext, f"agentcore:workflow-output:v1:{tenant}:{owner}:{task}:{step}"
+        )
+
     def _encrypt(self, plaintext: str, binding: str) -> str:
         nonce = os.urandom(12)
         return base64.urlsafe_b64encode(

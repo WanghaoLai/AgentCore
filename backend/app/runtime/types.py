@@ -55,6 +55,11 @@ class RunRequest:
     chat_admission: Callable[[], Awaitable[None]] | None = field(
         default=None, repr=False, compare=False
     )
+    task_run_id: str | None = None
+    step_execution_id: str | None = None
+    model_execution: Callable[..., Awaitable[object]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass

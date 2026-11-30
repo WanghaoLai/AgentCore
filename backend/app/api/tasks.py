@@ -1,6 +1,6 @@
 """Tenant-scoped submission and status for durable tasks."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request, Response
@@ -21,13 +21,23 @@ from app.tasks.service import (
     task_detail,
 )
 from app.tasks.state import TaskStatus
+from app.workflows.catalog import available_workflows
+from app.workflows.definitions import WorkflowRef
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
 
 class SubmitTask(Input):
+    kind: Literal["agent"] = "agent"
     agent_id: UUID
     message: str = Field(min_length=1, max_length=20000, repr=False)
+
+
+class SubmitWorkflowTask(Input):
+    kind: Literal["workflow"]
+    agent_id: UUID
+    workflow: WorkflowRef
+    input: dict[str, object] = Field(repr=False)
 
 
 class TaskRunInput(Input):
@@ -47,7 +57,7 @@ def task_settings(request):
 
 @router.post("", status_code=202)
 async def submit(
-    payload: SubmitTask,
+    payload: SubmitTask | SubmitWorkflowTask,
     request: Request,
     response: Response,
     identity: CurrentUser,
@@ -67,7 +77,10 @@ async def submit(
     )
     response.headers["Location"] = f"/api/v1/tasks/{task.id}"
     response.headers["Cache-Control"] = "no-store"
-    return submission_view(task)
+    result = submission_view(task)
+    if isinstance(payload, SubmitWorkflowTask):
+        result["kind"] = "workflow"
+    return result
 
 
 @router.get("")
@@ -85,7 +98,10 @@ async def list_owned(
     result = await list_tasks(
         db, identity, limit=limit, cursor=str(cursor) if cursor else None, status=status
     )
-    return {**result, "submissions_paused": settings.task_submissions_paused}
+    result["submissions_paused"] = settings.task_submissions_paused
+    if settings.task_workflows_enabled:
+        result["workflows"] = available_workflows()
+    return result
 
 
 @router.get("/{task_id}")

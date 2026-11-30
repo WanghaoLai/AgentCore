@@ -17,6 +17,7 @@ from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
 from app.db.task_review import TaskReview
 from app.db.task_schema import metadata as current_metadata
+from app.db.task_workflow import TaskWorkflowReservation
 from pydantic import ValidationError
 from sqlalchemy import CheckConstraint
 from sqlalchemy.dialects import mysql
@@ -42,6 +43,9 @@ def test_business_schema_has_exactly_the_requested_tables():
         "tool_executions",
         "session_deletions",
         "task_reviews",
+        "task_workflows",
+        "task_workflow_steps",
+        "task_workflow_reservations",
     }
     assert current_metadata is Base.metadata
     assert "execution_mode" not in InitialBase.metadata.tables["sessions"].c
@@ -49,6 +53,21 @@ def test_business_schema_has_exactly_the_requested_tables():
     assert len(ALL_TABLES) == 9
     assert VERSION == "0001_initial"
     assert len(schema_checksum()) == hashlib.sha256().digest_size * 2
+
+
+def test_workflow_reservation_preserves_tenant_task_run_and_step_scope():
+    [reference] = TaskWorkflowReservation.__table__.foreign_key_constraints
+    assert tuple(reference.columns.keys()) == (
+        "tenant_id",
+        "task_id",
+        "run_id",
+        "generation",
+        "step_execution_id",
+    )
+    assert [element.target_fullname for element in reference.elements] == [
+        f"task_workflow_steps.{name}"
+        for name in ("tenant_id", "task_id", "run_id", "generation", "id")
+    ]
 
 
 def test_deletion_audit_survives_session_removal():

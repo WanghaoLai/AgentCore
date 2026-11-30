@@ -57,6 +57,7 @@ class ToolGovernance:
         tool_observer=None,
         mcp_grants=frozenset(),
         model_admission=None,
+        model_execution=None,
         durable_capabilities=None,
         tool_execution=None,
         chat_admission=None,
@@ -66,6 +67,7 @@ class ToolGovernance:
         self._mcp_grants = frozenset(mcp_grants)
         self._durable = controller.context.task_id is not None
         self._model_admission = model_admission
+        self._model_execution = model_execution
         self._durable_capabilities = durable_capabilities or {}
         self._tool_execution = tool_execution
         self._chat_admission = chat_admission
@@ -475,7 +477,10 @@ class ToolGovernance:
             raise BudgetExecutionError(reason.value) from None
         try:
             input_tokens = None
-            if self.controller.context.policy.max_total_tokens is not None:
+            if (
+                self.controller.context.policy.max_total_tokens is not None
+                or self._model_execution is not None
+            ):
                 from nanobot.utils.helpers import estimate_prompt_tokens_chain
 
                 context = kwargs.get("provider_context")
@@ -505,10 +510,15 @@ class ToolGovernance:
         response = None
         try:
             admission = self._model_admission or self._chat_admission
-            operation = (
+            work = (
                 invoke
+                if self._model_execution is None
+                else lambda: self._model_execution(input_tokens, kwargs, invoke)
+            )
+            operation = (
+                work
                 if admission is None
-                else lambda: self._invoke_admitted_model(admission, invoke)
+                else lambda: self._invoke_admitted_model(admission, work)
             )
             response = await self.controller.resources.execute(operation)
             return response

@@ -254,3 +254,54 @@ test("a non-retryable authentication failure releases its body", async () => {
   );
   assert.equal(response.bodyUsed, true);
 });
+
+test("replays committed workflow steps and budget reservations from the same cursor", async () => {
+  const data = { step_id: "analyze", step_execution_id: runId };
+  const delivered = [];
+  const response = bytewise(
+    frame(2, "task.step_started", { ...data, state: "running" }) +
+      frame(3, "task.workflow_budget_updated", {
+        step_execution_id: runId,
+        state: "reserved",
+      }) +
+      frame(4, "task.step_succeeded", { ...data, state: "succeeded" }) +
+      frame(5, "task.succeeded", { task_status: "succeeded" }),
+  );
+  const result = await streamTaskEvents({
+    taskId,
+    lastEventId: "1",
+    fetchImpl: async (_, { headers }) => {
+      assert.equal(headers["Last-Event-ID"], "1");
+      return response;
+    },
+    onEvent: ({ type }) => delivered.push(type),
+  });
+  assert.deepEqual(result, { lastEventId: "5" });
+  assert.deepEqual(delivered, [
+    "task.step_started",
+    "task.workflow_budget_updated",
+    "task.step_succeeded",
+    "task.succeeded",
+  ]);
+});
+
+test("rejects a mismatched workflow step state and a forged terminal budget event", async () => {
+  for (const [type, data] of [
+    [
+      "task.step_started",
+      { step_id: "prepare", step_execution_id: runId, state: "failed" },
+    ],
+    [
+      "task.workflow_budget_updated",
+      { step_execution_id: runId, state: "reserved", task_status: "failed" },
+    ],
+  ]) {
+    await assert.rejects(
+      streamTaskEvents({
+        taskId,
+        fetchImpl: async () => bytewise(frame(1, type, data)),
+      }),
+      { code: "invalid_stream" },
+    );
+  }
+});

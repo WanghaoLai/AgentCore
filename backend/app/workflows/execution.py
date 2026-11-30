@@ -65,6 +65,7 @@ class StepContext(Generic[InputT]):
 @dataclass(frozen=True, slots=True)
 class StepResult(Generic[OutputT]):
     output: OutputT = field(repr=False)
+    trace_id: str | None = None
 
 
 class StepExecutor(Protocol[InputT, OutputT]):
@@ -168,7 +169,8 @@ class AgentStepExecutor:
                 {"content": result.content},
                 context.step_id,
                 "invalid_output",
-            )
+            ),
+            result.trace_id,
         )
 
 
@@ -179,6 +181,8 @@ class WorkflowRegistry:
         self,
         definitions: Iterable[WorkflowDefinition],
         deterministic: Mapping[str, DeterministicStepExecutor],
+        *,
+        allow_multiple_agents: bool = False,
     ):
         self._deterministic = dict(deterministic)
         for name, executor in self._deterministic.items():
@@ -192,6 +196,11 @@ class WorkflowRegistry:
         self._definitions: dict[tuple[str, int], WorkflowDefinition] = {}
         for definition in definitions:
             definition = WorkflowDefinition.model_validate(definition)
+            if (
+                not allow_multiple_agents
+                and sum(step.kind == "agent" for step in definition.steps) > 1
+            ):
+                raise ValueError("Multiple agent steps require a task-wide budget")
             key = (definition.workflow_id, definition.version)
             if key in self._definitions:
                 raise ValueError("Duplicate workflow version")
@@ -224,6 +233,11 @@ class WorkflowExecution:
     deadline: float  # Absolute time on the executing event loop's clock.
     authorize: AuthorizeStep = field(repr=False)
     agent_request: RunRequest | None = field(default=None, repr=False)
+    start_step: Callable[[StepDefinition], Awaitable[None]] | None = None
+    commit_step: Callable[[StepDefinition, StepResult], Awaitable[None]] | None = None
+    bind_agent: Callable[[StepDefinition], RunRequest] | None = field(
+        default=None, repr=False
+    )
 
 
 def _validate(
@@ -271,14 +285,47 @@ class WorkflowRunner:
             raise ValueError("Workflow execution requires a deadline and authorizer")
         scope = WorkflowScope.model_validate(execution.scope)
         _check_active(execution.deadline)
-        agent = next((step for step in definition.steps if step.kind == "agent"), None)
-        agent_executor = None
-        if agent is not None:
-            if self._runtime is None or execution.agent_request is None:
+        agent_executors = {}
+        for agent in (step for step in definition.steps if step.kind == "agent"):
+            binding = (
+                execution.bind_agent(agent)
+                if execution.bind_agent
+                else execution.agent_request
+            )
+            if self._runtime is None or binding is None:
                 raise WorkflowStepError(agent.step_id, "invalid_agent_binding")
-            agent_executor = AgentStepExecutor(self._runtime, execution.agent_request)
+            agent_executor = AgentStepExecutor(self._runtime, binding)
             if not agent_executor.matches(scope):
                 raise WorkflowStepError(agent.step_id, "invalid_agent_binding")
+            agent_executors[agent.step_id] = agent_executor
+        if len(agent_executors) > 1:
+            bindings = [executor.request for executor in agent_executors.values()]
+            if (
+                not all(
+                    (execution.bind_agent, execution.start_step, execution.commit_step)
+                )
+                or any(
+                    not request.task_run_id
+                    or not request.step_execution_id
+                    or not callable(request.model_execution)
+                    for request in bindings
+                )
+                or len(
+                    {
+                        (request.task_id, request.task_generation, request.task_run_id)
+                        for request in bindings
+                    }
+                )
+                != 1
+                or any(
+                    len({getattr(request, field) for request in bindings})
+                    != len(bindings)
+                    for field in ("run_id", "session_id", "step_execution_id")
+                )
+            ):
+                raise WorkflowStepError(
+                    next(iter(agent_executors)), "invalid_agent_binding"
+                )
 
         results = {}
         limit = asyncio.timeout_at(execution.deadline)
@@ -287,14 +334,16 @@ class WorkflowRunner:
                 for step in definition.steps:
                     executor: StepExecutor
                     if step.kind == "agent":
-                        assert agent_executor is not None
-                        executor = agent_executor
+                        executor = agent_executors[step.step_id]
                     else:
                         executor = self._registry.deterministic(step.executor_id)
                     _check_active(execution.deadline)
                     if await execution.authorize(scope, reference, step) is not True:
                         raise WorkflowStepError(step.step_id, "admission_denied")
                     _check_active(execution.deadline)
+                    if execution.start_step:
+                        await execution.start_step(step)
+                        _check_active(execution.deadline)
                     payload = _validate(
                         executor.input_schema, data, step.step_id, "invalid_input"
                     )
@@ -318,8 +367,12 @@ class WorkflowRunner:
                     if await execution.authorize(scope, reference, step) is not True:
                         raise WorkflowStepError(step.step_id, "admission_denied")
                     _check_active(execution.deadline)
-                    results[step.step_id] = StepResult(output)
+                    result = StepResult(output, result.trace_id)
                     data = output.model_dump(mode="python")
+                    if execution.commit_step:
+                        await execution.commit_step(step, result)
+                        _check_active(execution.deadline)
+                    results[step.step_id] = result
                 _check_active(execution.deadline)
         except TimeoutError:
             if limit.expired():

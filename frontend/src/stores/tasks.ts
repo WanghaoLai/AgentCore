@@ -9,7 +9,13 @@ import {
 } from "@/api/tasks";
 import { HttpError } from "@/api/http";
 import { TaskEventStreamError, type TaskEvent } from "@/task-events.js";
-import type { ChatMessage, TaskDetail, TaskStatus, TaskSummary } from "@/types";
+import type {
+  ChatMessage,
+  TaskDetail,
+  TaskStatus,
+  TaskSummary,
+  WorkflowRef,
+} from "@/types";
 
 const OUTPUT_LIMIT = 100_000;
 const LIFECYCLE_EVENTS = 24;
@@ -37,6 +43,7 @@ export const useTasksStore = defineStore("tasks", () => {
   const listError = ref("");
   const listUnavailable = ref(false);
   const submissionsPaused = ref(false);
+  const workflows = ref<WorkflowRef[]>([]);
   let listRequest: AbortController | undefined;
 
   const detail = ref<TaskDetail | null>(null);
@@ -73,6 +80,7 @@ export const useTasksStore = defineStore("tasks", () => {
       if (request.signal.aborted) return;
       listUnavailable.value = false;
       submissionsPaused.value = page.submissions_paused === true;
+      workflows.value = page.workflows ?? [];
       items.value = [...items.value, ...page.items];
       nextCursor.value = page.next_cursor;
     } catch (error) {
@@ -154,7 +162,10 @@ export const useTasksStore = defineStore("tasks", () => {
               await snapshot(taskId, signal);
             }
             if (signal.aborted) return;
-            if (event.type.startsWith("task.")) {
+            if (
+              event.type.startsWith("task.") &&
+              event.type !== "task.workflow_budget_updated"
+            ) {
               activity.value = [
                 ...activity.value.slice(-(LIFECYCLE_EVENTS - 1)),
                 event,
@@ -279,6 +290,7 @@ export const useTasksStore = defineStore("tasks", () => {
     listError.value = "";
     listUnavailable.value = false;
     submissionsPaused.value = false;
+    workflows.value = [];
     closeDetail();
   }
 
@@ -289,6 +301,7 @@ export const useTasksStore = defineStore("tasks", () => {
     listError,
     listUnavailable,
     submissionsPaused,
+    workflows,
     loadList,
     detail,
     messages,

@@ -130,6 +130,50 @@ export interface TaskAddress {
   session_id: string;
   status: TaskStatus;
   generation: number;
+  kind?: "workflow";
+}
+
+export interface WorkflowRef {
+  workflow_id: string;
+  version: number;
+}
+
+export type TaskSubmission =
+  | { agent_id: string; message: string }
+  | {
+      kind: "workflow";
+      agent_id: string;
+      workflow: WorkflowRef;
+      input: { topic: string };
+    };
+
+export interface WorkflowStep {
+  id: string;
+  run_id: string;
+  generation: number;
+  ordinal: number;
+  step_id: string;
+  kind: "agent" | "deterministic";
+  executor_id: string;
+  executor_revision: string;
+  runtime_id: string | null;
+  trace_id: string | null;
+  state: "pending" | "running" | "succeeded" | "failed" | "interrupted";
+  reason: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface WorkflowBudget {
+  max_model_attempts: number;
+  max_tool_calls: number;
+  max_tokens: number;
+  model_attempts: number;
+  tool_calls: number;
+  tokens_charged: number;
+  deadline_at: string;
+  in_flight: number;
+  unknown: number;
 }
 
 export interface TaskSummary extends TaskAddress {
@@ -187,6 +231,12 @@ export interface TaskDetail extends TaskSummary {
   close_review_available: boolean;
   reviews: TaskReview[];
   runs: TaskRun[];
+  workflow?: WorkflowRef & {
+    definition_digest: string;
+    executor_revisions: Record<string, string>;
+  };
+  steps?: WorkflowStep[];
+  budget?: WorkflowBudget;
 }
 export interface RunEvent {
   type:
