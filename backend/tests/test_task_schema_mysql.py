@@ -13,6 +13,7 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from app.db.async_engine import SCHEMA_REVISION, create_engine, session_factory
 from app.db.schema import Agent, ChatSession, Membership, ModelConfig, Tenant, User
+from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
 from app.db.task_review import TaskReview
 from app.db.task_schema import (
@@ -185,6 +186,24 @@ async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
             config = migration_config(connection)
             command.upgrade(config, LIFECYCLE_REVISION)
             graph = create_graph(connection, durable=True)
+            connection.execute(
+                insert(SessionDeletion).values(
+                    session_id=new_id(),
+                    tenant_id=graph["tenant_id"],
+                    user_id=graph["user_id"],
+                    agent_id=graph["agent_id"],
+                    status="completed",
+                    attempts=1,
+                    completed_at=func.utc_timestamp(6),
+                )
+            )
+            deletion_audit = connection.execute(select(SessionDeletion)).one()
+            previous_tables = set(inspect(connection).get_table_names())
+            assert "task_reviews" not in previous_tables
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == LIFECYCLE_REVISION
+            )
         submission = task_submission(graph)
         migration_engine = async_for(name)
         try:
@@ -195,6 +214,16 @@ async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
                 command.upgrade(config, "head")
                 command.upgrade(config, "head")
                 command.check(config)
+                assert (
+                    connection.scalar(text("SELECT version_num FROM alembic_version"))
+                    == SCHEMA_REVISION
+                )
+                assert set(inspect(connection).get_table_names()) == previous_tables | {
+                    "task_reviews"
+                }
+                assert (
+                    connection.execute(select(SessionDeletion)).one() == deletion_audit
+                )
                 assert (
                     connection.scalar(select(TaskRun.id).where(TaskRun.id == run.id))
                     == run.id
