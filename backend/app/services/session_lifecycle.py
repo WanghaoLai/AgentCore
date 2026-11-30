@@ -8,6 +8,7 @@ import sqlite3
 from fastapi import HTTPException
 from sqlalchemy import delete, select
 
+from app.auth import require_current_writer
 from app.db.schema import ChatSession, Message
 from app.db.session_lifecycle import SessionDeletion
 from app.runtime.lifecycle_storage import (
@@ -65,6 +66,7 @@ async def _request_deletion(db, identity, session_id):
     # All writers take the session row first. The audit row survives the session.
     session = await db.scalar(owned_session(session_id, identity).with_for_update())
     intent = await owned_deletion(db, identity, session_id, lock=True)
+    await require_current_writer(db, identity)
     if session is None:
         if intent is not None and intent.status == "completed":
             return intent

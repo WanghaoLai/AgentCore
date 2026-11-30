@@ -59,6 +59,7 @@ class ToolGovernance:
         model_admission=None,
         durable_capabilities=None,
         tool_execution=None,
+        chat_admission=None,
     ):
         self.controller = controller
         self._tool_observer = tool_observer
@@ -67,6 +68,7 @@ class ToolGovernance:
         self._model_admission = model_admission
         self._durable_capabilities = durable_capabilities or {}
         self._tool_execution = tool_execution
+        self._chat_admission = chat_admission
         self._mcp_binding = None
         self.mcp_secrets = frozenset()
         self._command_name: Callable[[str], str | None] | None = None
@@ -134,6 +136,7 @@ class ToolGovernance:
         self._require_run()
         if self._mcp_binding is None:
             return
+        await self.admit_chat()
         provider, registry = self._mcp_binding
         try:
             await provider.connect()
@@ -340,6 +343,7 @@ class ToolGovernance:
 
             async def invoke_tool():
                 nonlocal entered
+                await self.admit_chat()
                 entered = True
                 self.controller.progress_fact(
                     "transition", progress_ticket, "running", "allowed"
@@ -445,13 +449,20 @@ class ToolGovernance:
         except Exception:  # noqa: BLE001 - Settlement failure must close admission.
             self._budget_failure(BudgetLimitError("execution_failed"))
 
-    async def _invoke_admitted_model(self, invoke):
+    async def _require_admission(self, admission):
         try:
-            await self._model_admission()
-        except Exception:  # noqa: BLE001 - A failed lease check closes native admission.
+            await admission()
+        except Exception:  # noqa: BLE001 - An unconfirmed check closes native admission.
             reason = StopReason.WORKER_UNAVAILABLE
             self.controller.record_stop(reason)
             raise BudgetExecutionError(reason.value) from None
+
+    async def admit_chat(self):
+        if self._chat_admission is not None:
+            await self._require_admission(self._chat_admission)
+
+    async def _invoke_admitted_model(self, admission, invoke):
+        await self._require_admission(admission)
         return await invoke()
 
     async def model_attempt(self, provider, kwargs, invoke):
@@ -493,10 +504,11 @@ class ToolGovernance:
         self.controller.progress_fact("budget", self.controller.budget.snapshot())
         response = None
         try:
+            admission = self._model_admission or self._chat_admission
             operation = (
                 invoke
-                if self._model_admission is None
-                else lambda: self._invoke_admitted_model(invoke)
+                if admission is None
+                else lambda: self._invoke_admitted_model(admission, invoke)
             )
             response = await self.controller.resources.execute(operation)
             return response

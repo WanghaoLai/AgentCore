@@ -48,7 +48,7 @@ class TaskRecovery:
     async def request_retry(self, db, identity, task_id, *, generation, run_id):
         require_write(identity)
         task = await owned_task(db, identity, task_id, lock=True)
-        await lock_run_address(db, task, generation, run_id)
+        await lock_run_address(db, identity, task, generation, run_id)
         already_retried = generation < task.current_generation
         if not already_retried:
             require_task_admission(self.submissions_paused)

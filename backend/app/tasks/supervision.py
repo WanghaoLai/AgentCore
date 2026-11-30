@@ -52,7 +52,7 @@ class RunSupervisor:
             async with asyncio.timeout(min(self.heartbeat, self._remaining())):
                 async with self.sessions() as db:
                     await TaskRepository(db).check_external_admission(
-                        self.target, worker_id=self.worker_id
+                        self.target, worker_id=self.worker_id, for_new_work=True
                     )
         except (SQLAlchemyError, TimeoutError, TaskConflict):
             self.stopping.set()

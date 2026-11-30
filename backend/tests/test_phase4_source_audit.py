@@ -13,6 +13,7 @@ ROADMAP = ROOT / "docs/architecture/AgentCore_Redesign_Roadmap.md"
 PHASE42 = ROOT / "docs/phase4/Phase_4_2_Unified_Security_Governance.md"
 PHASE43 = ROOT / "docs/phase4/Phase_4_3_Data_Lifecycle_Management.md"
 PHASE44 = ROOT / "docs/phase4/Phase_4_4_Task_Review_Management.md"
+PHASE45 = ROOT / "docs/phase4/Phase_4_5_Final_Acceptance.md"
 
 
 def test_phase4_audit_evidence_matches_current_symbols_and_links():
@@ -90,6 +91,10 @@ def test_phase43_report_links():
 
 def test_phase44_report_links():
     assert_local_links(PHASE44, PHASE44.read_text())
+
+
+def test_phase45_report_links():
+    assert_local_links(PHASE45, PHASE45.read_text())
 
 
 def test_pinned_registry_rechecks_prepared_object_and_honors_admission():

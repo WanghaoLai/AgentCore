@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from app.auth import active_identity, require_write
+from app.auth import active_identity, require_current_writer, require_write
 from app.db.schema import ChatSession, Message
 from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskRun, ToolExecution
@@ -152,6 +152,7 @@ async def submit_task(
         next_message_sequence=3,
         last_message_at=submitted_at,
     )
+    await require_current_writer(db, identity)
     db.add(session)
     try:
         await db.flush()
@@ -281,7 +282,7 @@ async def owned_task(db, identity, task_id, *, lock=False):
     return task
 
 
-async def lock_run_address(db, task, generation, run_id):
+async def lock_run_address(db, identity, task, generation, run_id):
     actual_run_id = await db.scalar(
         select(TaskRun.id)
         .where(
@@ -293,6 +294,7 @@ async def lock_run_address(db, task, generation, run_id):
     )
     if run_id != actual_run_id:
         raise HTTPException(409, "Task execution has changed")
+    await require_current_writer(db, identity)
 
 
 async def cancel_task(db, identity, task_id, *, generation, run_id):
@@ -300,7 +302,7 @@ async def cancel_task(db, identity, task_id, *, generation, run_id):
     task = await owned_task(db, identity, task_id, lock=True)
     if generation != task.current_generation:
         raise HTTPException(409, "Task execution has changed")
-    await lock_run_address(db, task, generation, run_id)
+    await lock_run_address(db, identity, task, generation, run_id)
     if task.status in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
         try:
             await project_action(
@@ -322,7 +324,7 @@ async def close_task_review(db, identity, task_id, *, generation, run_id):
     task = await owned_task(db, identity, task_id, lock=True)
     if generation != task.current_generation:
         raise HTTPException(409, "Task execution has changed")
-    await lock_run_address(db, task, generation, run_id)
+    await lock_run_address(db, identity, task, generation, run_id)
     if task.status == TaskStatus.NEEDS_REVIEW:
         try:
             # The terminal Run and its already settled Message describe execution.

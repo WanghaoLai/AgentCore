@@ -9,6 +9,7 @@ from uuid import uuid4
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import active_writer
 from app.db.task_schema import (
     Task,
     TaskCheckpoint,
@@ -242,7 +243,7 @@ class TaskRepository:
 
     async def mark_external_start(self, target: RunTarget, *, worker_id: str) -> None:
         """Commit this boundary before starting external work."""
-        task, run, now = await self._external_run(target, worker_id)
+        task, run, now = await self._external_run(target, worker_id, for_new_work=True)
         if run.external_start_possible:
             raise TaskConflict("External work has already been admitted")
         run.external_start_possible = True
@@ -250,8 +251,12 @@ class TaskRepository:
             task, run, "external_start_possible", "task.claimed", now
         )
 
-    async def check_external_admission(self, target: RunTarget, *, worker_id: str):
-        task, run, now = await self._external_run(target, worker_id)
+    async def check_external_admission(
+        self, target: RunTarget, *, worker_id: str, for_new_work=False
+    ):
+        task, run, now = await self._external_run(
+            target, worker_id, for_new_work=for_new_work
+        )
         if not run.external_start_possible:
             raise TaskConflict("External work has not been admitted")
         return task, run, now
@@ -286,8 +291,13 @@ class TaskRepository:
             run.trace_id = trace_id
             await self.db.flush()
 
-    async def _external_run(self, target, worker_id):
+    async def _external_run(self, target, worker_id, *, for_new_work=False):
         task, run = await self._lock_current(target)
+        if for_new_work and not await active_writer(
+            self.db, task.tenant_id, task.user_id, lock=True
+        ):
+            raise TaskConflict("Task owner no longer has write permission")
+        # A locking authorization read may wait behind a membership update.
         now = await self._now()
         self._require_owner(run, worker_id, now)
         view = self._owned_run(task, run, now)

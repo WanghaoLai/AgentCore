@@ -8,9 +8,16 @@ from functools import partial
 import anyio
 from fastapi import HTTPException, Request
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.contracts import ChatRequest
-from app.auth import DB, CurrentUser, require_write
+from app.auth import (
+    DB,
+    CurrentUser,
+    active_writer,
+    require_current_writer,
+    require_write,
+)
 from app.db.schema import ChatSession, Message
 from app.db.session_lifecycle import SessionDeletion
 from app.harness.budget import BudgetLimitError
@@ -34,6 +41,18 @@ from app.services.runtime_config import agent_runtime_config
 from app.services.session_lifecycle import require_session_available
 
 logger = logging.getLogger(__name__)
+
+
+async def admit_chat(factory, identity):
+    try:
+        async with factory() as db:
+            allowed = await active_writer(
+                db, identity.tenant_id, identity.user_id, lock=True
+            )
+    except SQLAlchemyError:
+        raise BudgetLimitError("worker_unavailable") from None
+    if not allowed:
+        raise BudgetLimitError("worker_unavailable")
 
 
 @dataclass
@@ -148,6 +167,7 @@ class ChatRun:
                 )
             if current is None:
                 raise BudgetLimitError("execution_failed")
+            await self.request.chat_admission()
             yield
         finally:
             if not was_quarantined and getattr(self.runtime, "quarantined", False):
@@ -241,6 +261,7 @@ async def prepare_chat(
         db, identity, session.agent_id, partial(model_secret, request=request)
     )
     await require_idle(db, session)
+    await require_current_writer(db, identity)
     await db.flush()
     history = []
     remaining = HISTORY_CHARS
@@ -269,6 +290,7 @@ async def prepare_chat(
         config=config,
         user_id=identity.user_id,
         visible_history=tuple(reversed(history)),
+        chat_admission=partial(admit_chat, request.app.state.db_sessions, identity),
     )
     sequence = session.next_message_sequence
     redactor = TextRedactor(

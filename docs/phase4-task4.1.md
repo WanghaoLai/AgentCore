@@ -6,17 +6,17 @@
 
 | 证据 | 源码入口 | 符号 | 当前行为与 Phase 4 所需能力 |
 | --- | --- | --- | --- |
-| E01 | [JWT 鉴权](../backend/app/auth.py#L61) | `current_user` | 请求验证签名、有效期和租户，从 MySQL 取得当前成员身份。GET 支持会话 Cookie。审批写操作沿用 Bearer 和当前身份。 |
-| E02 | [实时身份](../backend/app/auth.py#L91) | `active_identity` | 检查租户、账户和成员有效性。审批决议及工具准入需增加事务内当前读，以处理与撤权并发。 |
+| E01 | [JWT 鉴权](../backend/app/auth.py#L62) | `current_user` | 请求验证签名、有效期和租户，从 MySQL 取得当前成员身份。GET 支持会话 Cookie。审批写操作沿用 Bearer 和当前身份。 |
+| E02 | [实时身份](../backend/app/auth.py#L92) | `active_identity` | 检查租户、账户和成员有效性。审批决议及工具准入需增加事务内当前读，以处理与撤权并发。 |
 | E03 | [资源归属](../backend/app/services/resources.py#L64) | `resource` | 私有 Agent、模型及会话受所有者限制。审批者需有独立的最小审批视图。 |
 | E04 | [成员更新](../backend/app/api/platform.py#L201) | `update_membership` | 修改成员关系使用行锁。审批服务需与该锁协调，覆盖成员失效、角色变化和自批限制。 |
-| E05 | [任务归属](../backend/app/tasks/service.py#L273) | `owned_task` | 仅按当前租户和提交者读取任务。审批查询使用单独作用域，原有任务查询和 SSE 继续保留所有者边界。 |
-| E06 | [执行配置](../backend/app/tasks/service.py#L458) | `execution_request` | Worker 领取后核验身份、配置摘要及加密输入。审批首版须同时核验被冻结的业务操作和有效审批。 |
+| E05 | [任务归属](../backend/app/tasks/service.py#L274) | `owned_task` | 仅按当前租户和提交者读取任务。审批查询使用单独作用域，原有任务查询和 SSE 继续保留所有者边界。 |
+| E06 | [执行配置](../backend/app/tasks/service.py#L460) | `execution_request` | Worker 领取后核验身份、配置摘要及加密输入。审批首版须同时核验被冻结的业务操作和有效审批。 |
 | E07 | [持久能力清单](../backend/app/tasks/knowledge.py#L26) | `TaskKnowledge.load` | Durable Agent 目前只装配选择过且经过审计的内置知识工具。审批能力须有独立的固定版本适配器和数据契约。 |
-| E08 | [实际工具调用](../backend/app/harness/governance.py#L290) | `ToolGovernance._execute` | 现有鉴权、循环、预算和资源所有权检查在 native Tool 边界运行。审批应复用此入口，工具账本事务承担最终准入。 |
+| E08 | [实际工具调用](../backend/app/harness/governance.py#L293) | `ToolGovernance._execute` | 现有鉴权、循环、预算和资源所有权检查在 native Tool 边界运行。审批应复用此入口，工具账本事务承担最终准入。 |
 | E09 | [工具凭据](../backend/app/tasks/tool_executions.py#L77) | `ToolLedger._start` | 先验证 Run 归属、写 MySQL 调用凭据，然后才触发实际执行。审批的一次性消耗可加入此事务。 |
-| E10 | [外部调用围栏](../backend/app/tasks/repository.py#L253) | `TaskRepository.check_external_admission` | 校验当前代次、Worker、租约、状态和截止，适用于审批通过后的执行。 |
-| E11 | [Task 重试](../backend/app/tasks/repository.py#L324) | `TaskRepository.retry` | 自动恢复只覆盖调用准入前中断，准入后显式重试依赖只读证据。批准的动作需要独立的重试策略。 |
+| E10 | [外部调用围栏](../backend/app/tasks/repository.py#L254) | `TaskRepository.check_external_admission` | 校验当前代次、Worker、租约、状态和截止，适用于审批通过后的执行。 |
+| E11 | [Task 重试](../backend/app/tasks/repository.py#L334) | `TaskRepository.retry` | 自动恢复只覆盖调用准入前中断，准入后显式重试依赖只读证据。批准的动作需要独立的重试策略。 |
 | E12 | [真实 SDK 注册表](../references/nanobot/nanobot/agent/tools/registry.py#L223) | `ToolRegistry.execute_prepared` | 已校验调用经过现有执行拦截器；如果已准备的工具被替换，SDK 会中止调用。 |
 | E13 | [原生流式 SDK](../references/nanobot/nanobot/nanobot.py#L206) | `Nanobot.run_streamed` | 启动一个有后台生产者的 RunStream。长期等待审批需要由 AgentCore 管理持久生命周期。 |
 | E14 | [原生恢复](../references/nanobot/nanobot/session/recovery.py#L323) | `restore_runtime_checkpoint` | 待执行的工具会物化为中断且结果未知的记录。SDK 的检查点恢复可用于理解执行进度。 |

@@ -18,6 +18,7 @@ password_hasher = PasswordHasher()  # argon2-cffi defaults to Argon2id.
 _dummy_hash = password_hasher.hash("agentcore-invalid-login-placeholder")
 bearer = HTTPBearer(auto_error=False)
 DB = Annotated[AsyncSession, Depends(get_db)]
+WRITE_ROLES = frozenset({"owner", "admin", "member"})
 
 
 def verify_password(encoded: str | None, password: str) -> bool:
@@ -88,8 +89,10 @@ async def current_user(
     return identity
 
 
-async def active_identity(db, tenant_id: str, user_id: str) -> Identity | None:
-    membership = await db.scalar(
+async def active_identity(
+    db, tenant_id: str, user_id: str, *, lock=False
+) -> Identity | None:
+    query = (
         select(Membership)
         .join(User, User.id == Membership.user_id)
         .join(Tenant)
@@ -101,6 +104,12 @@ async def active_identity(db, tenant_id: str, user_id: str) -> Identity | None:
             Tenant.status == "active",
         )
     )
+    if lock:
+        # A locking read sees a committed revocation even after a snapshot read.
+        query = query.with_for_update(read=True).execution_options(
+            populate_existing=True
+        )
+    membership = await db.scalar(query)
     if membership is None:
         return None
     return Identity(membership.user_id, membership.tenant_id, membership.role_code)
@@ -109,8 +118,18 @@ async def active_identity(db, tenant_id: str, user_id: str) -> Identity | None:
 CurrentUser = Annotated[Identity, Depends(current_user)]
 
 
+async def active_writer(db, tenant_id: str, user_id: str, *, lock=False) -> bool:
+    identity = await active_identity(db, tenant_id, user_id, lock=lock)
+    return identity is not None and identity.role in WRITE_ROLES
+
+
+async def require_current_writer(db, identity: Identity):
+    if not await active_writer(db, identity.tenant_id, identity.user_id, lock=True):
+        raise HTTPException(403, "Write permission required")
+
+
 def require_write(identity: Identity):
-    if identity.role not in {"owner", "admin", "member"}:
+    if identity.role not in WRITE_ROLES:
         raise HTTPException(403, "Write permission required")
 
 
