@@ -52,6 +52,9 @@ class RunRequest:
     tool_execution: Callable[..., Awaitable[object]] | None = field(
         default=None, repr=False, compare=False
     )
+    chat_admission: Callable[[], Awaitable[None]] | None = field(
+        default=None, repr=False, compare=False
+    )
 
 
 @dataclass

@@ -64,7 +64,7 @@ export function subscribeTaskEvents(options: {
 
 export async function controlTask(
   taskId: string,
-  action: "cancel" | "retry",
+  action: "cancel" | "retry" | "review/close",
   execution: { generation: number; run_id: string },
 ) {
   const response = await http.post<TaskAddress>(

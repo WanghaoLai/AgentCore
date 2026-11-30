@@ -13,7 +13,9 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from app.db.async_engine import SCHEMA_REVISION, create_engine, session_factory
 from app.db.schema import Agent, ChatSession, Membership, ModelConfig, Tenant, User
+from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
+from app.db.task_review import TaskReview
 from app.db.task_schema import (
     Task,
     TaskCheckpoint,
@@ -37,6 +39,7 @@ pytestmark = pytest.mark.skipif(
 )
 PREVIOUS = "0005_loop_stop_reason"
 DURABLE_REVISION = "0006_durable_tasks"
+LIFECYCLE_REVISION = "0007_session_lifecycle"
 
 
 def migration_config(connection):
@@ -160,16 +163,105 @@ def test_empty_mysql_migration_roundtrip_and_metadata(database_factory):  # noqa
             == SCHEMA_REVISION
         )
         assert set(TASK_TABLE_NAMES) <= set(inspect(connection).get_table_names())
+        assert inspect(connection).has_table("task_reviews")
         assert connection.scalar(text("SELECT @@session.time_zone")) == "+00:00"
         command.check(config)
         command.downgrade(config, PREVIOUS)
         assert set(TASK_TABLE_NAMES).isdisjoint(inspect(connection).get_table_names())
+        assert not inspect(connection).has_table("task_reviews")
         assert "execution_mode" not in {
             column["name"] for column in inspect(connection).get_columns("sessions")
         }
         command.upgrade(config, "head")
         command.upgrade(config, "head")
         assert connection.scalar(text("SELECT COUNT(*) FROM roles")) == 4
+
+
+@pytest.mark.asyncio
+async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
+    database_factory,  # noqa: F811
+):
+    with database_factory() as (engine, name):
+        with engine.begin() as connection:
+            config = migration_config(connection)
+            command.upgrade(config, LIFECYCLE_REVISION)
+            graph = create_graph(connection, durable=True)
+            connection.execute(
+                insert(SessionDeletion).values(
+                    session_id=new_id(),
+                    tenant_id=graph["tenant_id"],
+                    user_id=graph["user_id"],
+                    agent_id=graph["agent_id"],
+                    status="completed",
+                    attempts=1,
+                    completed_at=func.utc_timestamp(6),
+                )
+            )
+            deletion_audit = connection.execute(select(SessionDeletion)).one()
+            previous_tables = set(inspect(connection).get_table_names())
+            assert "task_reviews" not in previous_tables
+            assert (
+                connection.scalar(text("SELECT version_num FROM alembic_version"))
+                == LIFECYCLE_REVISION
+            )
+        submission = task_submission(graph)
+        migration_engine = async_for(name)
+        try:
+            async with session_factory(migration_engine).begin() as db:
+                run = await TaskRepository(db).create(submission)
+            with engine.begin() as connection:
+                config = migration_config(connection)
+                command.upgrade(config, "head")
+                command.upgrade(config, "head")
+                command.check(config)
+                assert (
+                    connection.scalar(text("SELECT version_num FROM alembic_version"))
+                    == SCHEMA_REVISION
+                )
+                assert set(inspect(connection).get_table_names()) == previous_tables | {
+                    "task_reviews"
+                }
+                assert (
+                    connection.execute(select(SessionDeletion)).one() == deletion_audit
+                )
+                assert (
+                    connection.scalar(select(TaskRun.id).where(TaskRun.id == run.id))
+                    == run.id
+                )
+                assert (
+                    connection.scalar(select(func.count()).select_from(TaskReview)) == 0
+                )
+                decision = {
+                    "tenant_id": run.tenant_id,
+                    "task_id": run.task_id,
+                    "run_id": run.id,
+                    "actor_user_id": graph["user_id"],
+                    "decision": "close",
+                    "result_status": "failed",
+                }
+                with pytest.raises(DBAPIError):
+                    connection.execute(
+                        insert(TaskReview).values(**decision, generation=2)
+                    )
+                with pytest.raises(DBAPIError):
+                    connection.execute(
+                        insert(TaskReview).values(
+                            **(decision | {"result_status": "succeeded"}), generation=1
+                        )
+                    )
+                connection.execute(insert(TaskReview).values(**decision, generation=1))
+                with pytest.raises(DBAPIError):
+                    connection.execute(
+                        insert(TaskReview).values(**decision, generation=1)
+                    )
+            with engine.begin() as connection:
+                with pytest.raises(RuntimeError, match="Task review audit requires"):
+                    command.downgrade(migration_config(connection), LIFECYCLE_REVISION)
+                assert (
+                    connection.scalar(select(func.count()).select_from(TaskReview)) == 1
+                )
+        finally:
+            await migration_engine.dispose()
 
 
 def test_populated_0005_upgrade_preserves_history_and_credential(database_factory):  # noqa: F811

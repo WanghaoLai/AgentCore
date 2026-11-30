@@ -259,14 +259,18 @@ class ConfiguredNanobotRuntime:
         )
         knowledge = run.task_knowledge
         if context.task_id is None:
-            allowed = allowed and all(
-                value is None
-                for value in (
-                    run.task_generation,
-                    run.model_admission,
-                    run.tool_execution,
-                    run.native_turn_persisted,
-                    knowledge,
+            allowed = (
+                allowed
+                and (run.chat_admission is None or callable(run.chat_admission))
+                and all(
+                    value is None
+                    for value in (
+                        run.task_generation,
+                        run.model_admission,
+                        run.tool_execution,
+                        run.native_turn_persisted,
+                        knowledge,
+                    )
                 )
             )
         else:
@@ -277,6 +281,7 @@ class ConfiguredNanobotRuntime:
                 and 1 <= run.task_generation <= 2**32 - 1
                 and callable(run.model_admission)
                 and callable(run.tool_execution)
+                and run.chat_admission is None
                 and (
                     run.native_turn_persisted is None
                     or callable(run.native_turn_persisted)
@@ -362,7 +367,10 @@ class ConfiguredNanobotRuntime:
                         if run.task_knowledge is not None
                         else None,
                         tool_execution=run.tool_execution,
+                        chat_admission=run.chat_admission,
                     )
+                    if run.chat_admission is not None:
+                        await controller.resources.execute(governance.admit_chat)
                     location = runtime_location(self.data_dir, run)
                     workspace, path = location.workspace, location.source
                     pinned_catalogs = (

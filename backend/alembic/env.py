@@ -1,8 +1,9 @@
 import asyncio
 
 from alembic import context
-from app.db import (  # noqa: F401 - Register lifecycle metadata.
+from app.db import (  # noqa: F401 - Register lifecycle and review metadata.
     session_lifecycle,
+    task_review,
     task_schema,
 )
 from app.db.async_engine import create_engine

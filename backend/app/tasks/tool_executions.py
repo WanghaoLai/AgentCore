@@ -97,7 +97,7 @@ class ToolLedger:
         async with self.sessions.begin() as db:
             repo = TaskRepository(db)
             task, run, now = await repo.check_external_admission(
-                self.target, worker_id=self.worker_id
+                self.target, worker_id=self.worker_id, for_new_work=True
             )
             invocation_id = str(uuid5(UUID(run.id), call_id))
             base = select(ToolExecution).where(

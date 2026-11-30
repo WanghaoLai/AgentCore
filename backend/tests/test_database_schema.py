@@ -15,6 +15,7 @@ from app.db.migrate import (
 from app.db.schema import Agent, Base, ChatSession, Message, ModelConfig
 from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
+from app.db.task_review import TaskReview
 from app.db.task_schema import metadata as current_metadata
 from pydantic import ValidationError
 from sqlalchemy import CheckConstraint
@@ -40,6 +41,7 @@ def test_business_schema_has_exactly_the_requested_tables():
         "task_outbox",
         "tool_executions",
         "session_deletions",
+        "task_reviews",
     }
     assert current_metadata is Base.metadata
     assert "execution_mode" not in InitialBase.metadata.tables["sessions"].c
@@ -57,6 +59,24 @@ def test_deletion_audit_survives_session_removal():
         audit.c.keys()
     )
     assert audit.name not in InitialBase.metadata.tables
+
+
+def test_review_is_keyed_by_the_scoped_source_run():
+    table = TaskReview.__table__
+    columns = ("tenant_id", "task_id", "run_id", "generation")
+    assert tuple(table.primary_key.columns.keys()) == columns
+    [reference] = table.foreign_key_constraints
+    assert tuple(reference.columns.keys()) == columns
+    assert [element.target_fullname for element in reference.elements] == [
+        f"task_runs.{name}" for name in ("tenant_id", "task_id", "id", "generation")
+    ]
+    assert set(table.c.keys()) == {
+        *columns,
+        "actor_user_id",
+        "decision",
+        "result_status",
+        "created_at",
+    }
 
 
 def test_tenant_scoped_references_are_composite():

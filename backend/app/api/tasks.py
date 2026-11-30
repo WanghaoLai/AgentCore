@@ -14,6 +14,7 @@ from app.tasks.events import task_event_stream, validate_cursor
 from app.tasks.recovery import TaskRecovery
 from app.tasks.service import (
     cancel_task,
+    close_task_review,
     list_tasks,
     submission_view,
     submit_task,
@@ -142,6 +143,26 @@ async def retry(
     )
     response.headers["Cache-Control"] = "no-store"
     return result
+
+
+@router.post("/{task_id}/review/close")
+async def close_review(
+    task_id: UUID,
+    payload: TaskRunInput,
+    request: Request,
+    response: Response,
+    identity: CurrentUser,
+    db: DB,
+):
+    task_settings(request)
+    response.headers["Cache-Control"] = "no-store"
+    return await close_task_review(
+        db,
+        identity,
+        str(task_id),
+        generation=payload.generation,
+        run_id=str(payload.run_id),
+    )
 
 
 @router.get("/{task_id}/events", response_class=EventStreamingResponse)

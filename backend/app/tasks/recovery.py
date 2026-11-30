@@ -8,10 +8,12 @@ from sqlalchemy import func, select, update
 
 from app.auth import require_write
 from app.db.schema import Message
+from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskRun
 from app.tasks.repository import RunTarget, TaskRepository
 from app.tasks.service import (
     execution_request,
+    lock_run_address,
     owned_task,
     project_action,
     require_task_admission,
@@ -46,17 +48,7 @@ class TaskRecovery:
     async def request_retry(self, db, identity, task_id, *, generation, run_id):
         require_write(identity)
         task = await owned_task(db, identity, task_id, lock=True)
-        previous_id = await db.scalar(
-            select(TaskRun.id)
-            .where(
-                TaskRun.tenant_id == task.tenant_id,
-                TaskRun.task_id == task.id,
-                TaskRun.generation == generation,
-            )
-            .with_for_update()
-        )
-        if previous_id != run_id:
-            raise HTTPException(409, "Task execution has changed")
+        await lock_run_address(db, identity, task, generation, run_id)
         already_retried = generation < task.current_generation
         if not already_retried:
             require_task_admission(self.submissions_paused)
@@ -69,6 +61,18 @@ class TaskRecovery:
             )
             if not already_retried:
                 await self._reopen_message(db, successor)
+                db.add(
+                    TaskReview(
+                        tenant_id=task.tenant_id,
+                        task_id=task.id,
+                        run_id=run_id,
+                        generation=generation,
+                        actor_user_id=identity.user_id,
+                        decision="retry",
+                        result_status=successor.status,
+                        created_at=successor.created_at,
+                    )
+                )
         except TaskConflict:
             raise HTTPException(409, "Safe retry is unavailable") from None
         await db.commit()
