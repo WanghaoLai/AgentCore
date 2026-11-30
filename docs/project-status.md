@@ -2,6 +2,8 @@
 
 本文记录 2026 年 11 月 30 日 Phase 4.5 的核查结果。验收前源码基准为 `84d9587`，FastAPI 应用声明版本为 `0.1.0`。 [Phase 4 最终验收](phase4/Phase_4_5_Final_Acceptance.md)
 
+Phase 5.1 增加了服务端内部的版本化顺序工作流协议。受控样例验证了步骤授权、输入输出校验及现有持久 Runtime 的复用。Phase 5.2 将接入现有 Worker、持久步骤状态和任务级累计预算。 [Phase 5.1 契约与验收](phase5/Phase_5_1_Workflow_Execution_Contract.md)
+
 AgentCore 是以 nanobot 为执行内核的 Agent 管理与任务运行平台，面向本地可信开发环境。平台提供用户与租户管理、模型与 Agent 配置、流式对话工作台、Harness 执行治理、MCP 和 Skill 管理、持久任务中心及 Langfuse 可观测性。
 
 ## 技术栈与架构分工
