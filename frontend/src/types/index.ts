@@ -168,6 +168,15 @@ export interface TaskRun {
   }[];
 }
 
+export interface TaskReview {
+  run_id: string;
+  generation: number;
+  actor_user_id: string;
+  decision: "close" | "retry";
+  result_status: "failed" | "cancelled" | "timed_out" | "queued";
+  created_at: string;
+}
+
 export interface TaskDetail extends TaskSummary {
   reason: string | null;
   stop_intent: string | null;
@@ -175,6 +184,8 @@ export interface TaskDetail extends TaskSummary {
   max_runs: number;
   last_event_id: string;
   retry_available: boolean;
+  close_review_available: boolean;
+  reviews: TaskReview[];
   runs: TaskRun[];
 }
 export interface RunEvent {

@@ -235,7 +235,7 @@ export const useTasksStore = defineStore("tasks", () => {
     void observe(detail.value.task_id, viewingRequest.signal);
   }
 
-  async function act(action: "cancel" | "retry") {
+  async function act(action: "cancel" | "retry" | "review/close") {
     if (!detail.value || !viewingRequest || acting.value) return;
     const { task_id: id, generation, runs } = detail.value;
     const run = runs.find((item) => item.generation === generation);

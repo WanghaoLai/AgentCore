@@ -602,6 +602,7 @@ async def test_explicit_retry_requires_pinned_catalog_and_authorization(
                 )
             )
             assert (await retry(platform, message, run_id)).status_code == 409
+            assert (await task_status(platform, str(message.task_id)))["reviews"] == []
             return
         first, duplicate = await asyncio.gather(
             retry(platform, message, run_id), retry(platform, message, run_id)
@@ -616,6 +617,12 @@ async def test_explicit_retry_requires_pinned_catalog_and_authorization(
         )
         detail = await task_status(platform, str(message.task_id))
         assert detail["status"] == "succeeded"
+        [review] = detail["reviews"]
+        assert (review["run_id"], review["decision"], review["result_status"]) == (
+            run_id,
+            "retry",
+            "queued",
+        )
         previous, current = await receipts(platform, message)
         assert previous.generation == 1 and current.generation == 2
         assert previous.state == current.state == "succeeded"

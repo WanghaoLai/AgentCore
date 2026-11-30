@@ -25,6 +25,7 @@ from test_task_delivery_integration import config, run_burst, task_status
 from test_task_delivery_integration import redis_process as _redis_process
 from test_task_lifecycle_integration import ROOT, executor_for
 from test_task_recovery import claim
+from test_task_review_mysql import pending_review
 from test_task_schema_mysql import new_id
 from test_task_submission_mysql import MODEL_KEY, SIGNING_KEY, submit
 from test_task_submission_mysql import database_factory as _database_factory
@@ -173,6 +174,7 @@ async def test_task_center_browser_replays_controls_and_recovers_login(
                 .values(password_hash=password_hash)
             )
         pending = (await submit(platform, new_id(), message="取消目标")).json()
+        review, reviewed_run_id = await pending_review(platform)
         retry = (await submit(platform, new_id(), message="恢复目标")).json()
         message = RunMessage(
             version=1,
@@ -217,6 +219,7 @@ async def test_task_center_browser_replays_controls_and_recovers_login(
                     f"{viewer}@test.invalid",
                     retry["task_id"],
                     platform.graph["agent_id"],
+                    str(review.task_id),
                     env={
                         **os.environ,
                         "AGENTCORE_BROWSER_PASSWORD": password,
@@ -248,6 +251,9 @@ async def test_task_center_browser_replays_controls_and_recovers_login(
                 recovered = await task_status(platform, retry["task_id"])
                 assert recovered["generation"] == 2 and recovered["status"] == "queued"
                 assert recovered["runs"][1]["retry_of_run_id"] == original.id
+                closed = await task_status(platform, str(review.task_id))
+                assert closed["status"] == "failed" and closed["generation"] == 1
+                assert closed["reviews"][0]["run_id"] == reviewed_run_id
                 completed = await task_status(platform, task_id)
                 assert completed["status"] == "succeeded"
         finally:

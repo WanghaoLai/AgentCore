@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { chromium } from "@playwright/test";
 
-const [root, owner, viewer, recoveryId, agentId] = process.argv.slice(2);
+const [root, owner, viewer, recoveryId, agentId, reviewId] =
+  process.argv.slice(2);
 const password = process.env.AGENTCORE_BROWSER_PASSWORD;
 const expired = process.env.AGENTCORE_EXPIRED_TOKEN;
 const browser = await chromium.launch({ headless: true });
@@ -117,6 +118,28 @@ try {
     .getByRole("region", { name: "执行记录" })
     .getByText("已中断", { exact: true })
     .waitFor();
+  await page.getByRole("region", { name: "人工核对记录" }).waitFor();
+
+  await page.goto(`${root}/app/tasks/${reviewId}`);
+  const closeReview = page.getByRole("button", {
+    name: "结束人工核对",
+    exact: true,
+  });
+  const reviewHistory = page.getByRole("region", { name: "人工核对记录" });
+  await closeReview.click();
+  await page.getByText(/外部影响仍可能未知/).waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  assert.equal(await reviewHistory.count(), 0);
+  await closeReview.click();
+  await page.getByRole("button", { name: "确认结束", exact: true }).click();
+  await reviewHistory.getByText(/结束核对/).waitFor();
+  await closeReview.waitFor({ state: "hidden" });
+  await page
+    .getByRole("region", { name: "最近动态" })
+    .getByText(/核对已结束 第 1 次/)
+    .waitFor();
+  await page.reload();
+  await reviewHistory.getByText(/结束核对/).waitFor();
 
   const viewerContext = await browser.newContext();
   const viewerPage = await viewerContext.newPage();

@@ -1,6 +1,6 @@
 # MySQL 数据库设计
 
-当前版本要求 `0007_session_lifecycle`。0007 新增独立的会话删除意图与审计表。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
+当前版本要求 `0008_task_review`。0008 为持久任务新增人工核对决定表。0007 新增独立的会话删除意图与审计表。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Phase 4.4 验收](phase4/Phase_4_4_Task_Review_Management.md) · [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
 
 
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
@@ -15,9 +15,9 @@ PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini current
 PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini check
 ```
 
-`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。`0007_session_lifecycle` 保存会话删除意图、尝试计数和最终状态。当前共有 16 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
+`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。`0007_session_lifecycle` 保存会话删除意图、尝试计数和最终状态。`0008_task_review` 追加记录已受理的人工关闭和安全重试。当前共有 17 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
 
-升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原。备份不得提交 Git。启用数据库后，应用启动要求迁移到当前版本。0004/0005 发现对应停止记录时拒绝降级，0006 发现 durable 会话或任务记录时拒绝删除新增结构。
+升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原。备份不得提交 Git。启用数据库后，应用启动要求迁移到当前版本。0004/0005 发现对应停止记录时拒绝降级，0006 发现 durable 会话或任务记录时拒绝删除新增结构。0008 已存在核对记录时拒绝降级。
 
 冻结的 `app/db/initial_schema.py`、旧 SQL 与 `app/db/migrate.py` 只描述初始版本。升级后运行 `alembic check` 核对当前 ORM。迁移由命名锁串行执行。MySQL DDL 会隐式提交。0006 能续接已创建的表并补齐索引。发现现有列名、约束归属或索引定义与迁移不符时，应检查现场再继续。 [MySQL DDL 隐式提交](https://dev.mysql.com/doc/refman/8.0/en/implicit-commit.html)
 
@@ -40,6 +40,7 @@ erDiagram
     task_events ||--o{ task_checkpoints : anchors
     task_runs ||--|| task_outbox : dispatches
     task_runs ||--o{ tool_executions : records
+    task_runs ||--o| task_reviews : reviewed_by
 ```
 
 | 表 | 主要字段与用途 |
@@ -58,6 +59,8 @@ erDiagram
 | task_checkpoints | 关联同一 Run 的已持久化事件、配置摘要与可选私有制品引用 |
 | task_outbox | 每代一条，保存投递序号、投递状态与 Relay 领取字段 |
 | tool_executions | 单次调用凭据、效果状态、可选下游操作键及操作认领引用 |
+| session_deletions | 会话删除意图、尝试计数与完成状态 |
+| task_reviews | 源 Run 的租户、任务与代次，操作者、决定、结果状态与记录时间 |
 
 实体 ID 使用 UUID CHAR(36)/ascii_bin；角色以 code 为主键。业务表使用 InnoDB、utf8mb4_unicode_ci、DATETIME(6)，时间解释为 UTC。MySQL 未提供 INSERT RETURNING，异步 ORM 在 awaited flush 中主动读取服务器默认字段，避免序列化时隐式 IO。
 

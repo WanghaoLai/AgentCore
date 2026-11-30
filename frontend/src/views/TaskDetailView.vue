@@ -132,6 +132,30 @@ async function cancel() {
     await tasks.act("cancel");
 }
 
+async function closeReview() {
+  const target = task.value;
+  if (!target) return;
+  try {
+    await ElMessageBox.confirm(
+      "关闭后，这次核对将结束，任务无法重试。既有执行证据会保留，外部影响仍可能未知。",
+      "结束人工核对",
+      {
+        confirmButtonText: "确认结束",
+        cancelButtonText: "返回",
+        type: "warning",
+      },
+    );
+  } catch {
+    return;
+  }
+  if (
+    task.value?.task_id === target.task_id &&
+    task.value.generation === target.generation &&
+    task.value.close_review_available
+  )
+    await tasks.act("review/close");
+}
+
 async function copyTrace(trace: string) {
   try {
     await navigator.clipboard.writeText(trace);
@@ -170,6 +194,12 @@ async function copyTrace(trace: string) {
         :icon="RotateCcw"
         @click="tasks.act('retry')"
         >安全重试</el-button
+      >
+      <el-button
+        v-if="task?.close_review_available && auth.canConfigure"
+        :loading="tasks.acting"
+        @click="closeReview"
+        >结束人工核对</el-button
       >
     </PageHeading>
     <p v-if="auth.mode === 'demo'" class="surface task-feedback">
@@ -226,6 +256,22 @@ async function copyTrace(trace: string) {
             </dd>
           </div>
         </dl>
+      </section>
+      <section
+        v-if="task.reviews?.length"
+        class="surface task-section"
+        aria-labelledby="task-reviews"
+      >
+        <h2 id="task-reviews">人工核对记录</h2>
+        <ul>
+          <li v-for="review in task.reviews" :key="review.run_id">
+            第 {{ review.generation }} 次执行 ·
+            {{ review.decision === "close" ? "结束核对" : "安全重试" }} ·
+            <TaskStatusBadge :status="review.result_status" /> ·
+            {{ taskTime(review.created_at) }} · 操作者
+            <code>{{ review.actor_user_id }}</code>
+          </li>
+        </ul>
       </section>
       <div class="task-detail-grid">
         <div class="task-left">

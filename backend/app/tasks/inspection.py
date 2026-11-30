@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.async_engine import SCHEMA_REVISION
 from app.db.lifecycle import database_resources
 from app.db.session_lifecycle import SessionDeletion
+from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskOutbox, TaskRun, ToolExecution
 from app.runtime.lifecycle_storage import StorageUnsafe, directory
 from app.runtime.storage import runtime_parts
@@ -141,6 +142,13 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
                         TaskCheckpoint.artifact_ref.is_not(None),
                     )
                     .exists(),
+                    select(TaskReview.run_id)
+                    .where(
+                        TaskReview.tenant_id == Task.tenant_id,
+                        TaskReview.task_id == Task.id,
+                        TaskReview.decision == "close",
+                    )
+                    .exists(),
                 )
                 .join(TaskRun, TaskRun.task_id == Task.id)
                 .order_by(TaskRun.created_at, TaskRun.id)
@@ -171,6 +179,7 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
         outbox,
         unresolved,
         reference,
+        review_closed,
     ) in rows[:limit]:
         if (
             status not in TASK_TERMINAL
@@ -178,6 +187,7 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
             or outbox
             or unresolved
             or reference
+            or review_closed
         ):
             counts["protected"] += 1
         elif finished is None or finished > cutoff:

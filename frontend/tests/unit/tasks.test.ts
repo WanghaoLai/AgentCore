@@ -42,6 +42,8 @@ function detail(
     stop_intent: null,
     last_event_id: seq,
     retry_available: false,
+    close_review_available: status === "needs_review",
+    reviews: [],
     runs: [
       {
         id: `run-${generation}`,
@@ -258,6 +260,38 @@ it("uses the current generation for controls and refreshes rejected retries", as
   });
   expect(store.actionError).toContain("未通过重试校验");
   expect(store.detail?.status).toBe("cancelled");
+});
+
+it("closes the current review and refreshes the operator history", async () => {
+  const store = useTasksStore();
+  const closed = detail("failed", 2, "4");
+  closed.reviews = [
+    {
+      run_id: "run-2",
+      generation: 2,
+      actor_user_id: "owner",
+      decision: "close",
+      result_status: "failed",
+      created_at: date,
+    },
+  ];
+  vi.mocked(getTask)
+    .mockResolvedValueOnce(detail("needs_review", 2, "3"))
+    .mockResolvedValue(closed);
+  vi.mocked(subscribeTaskEvents).mockImplementation(
+    () => new Promise(() => {}),
+  );
+  vi.mocked(controlTask).mockResolvedValue(closed);
+  await store.openTask("task");
+  await store.act("review/close");
+  expect(controlTask).toHaveBeenCalledWith("task", "review/close", {
+    generation: 2,
+    run_id: "run-2",
+  });
+  expect(store.detail?.reviews).toEqual(closed.reviews);
+  expect(store.detail?.close_review_available).toBe(false);
+  expect(store.acting).toBe(false);
+  store.closeDetail();
 });
 
 it("aborts a previous viewer and clears its private data on logout", async () => {

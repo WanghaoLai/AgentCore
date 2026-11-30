@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.auth import active_identity, require_write
 from app.db.schema import ChatSession, Message
+from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskRun, ToolExecution
 from app.runtime.privacy import (
     TextRedactor,
@@ -280,20 +281,26 @@ async def owned_task(db, identity, task_id, *, lock=False):
     return task
 
 
-async def cancel_task(db, identity, task_id, *, generation, run_id):
-    require_write(identity)
-    task = await owned_task(db, identity, task_id, lock=True)
-    current_run_id = await db.scalar(
+async def lock_run_address(db, task, generation, run_id):
+    actual_run_id = await db.scalar(
         select(TaskRun.id)
         .where(
             TaskRun.tenant_id == task.tenant_id,
             TaskRun.task_id == task.id,
-            TaskRun.generation == task.current_generation,
+            TaskRun.generation == generation,
         )
         .with_for_update()
     )
-    if generation != task.current_generation or run_id != current_run_id:
+    if run_id != actual_run_id:
         raise HTTPException(409, "Task execution has changed")
+
+
+async def cancel_task(db, identity, task_id, *, generation, run_id):
+    require_write(identity)
+    task = await owned_task(db, identity, task_id, lock=True)
+    if generation != task.current_generation:
+        raise HTTPException(409, "Task execution has changed")
+    await lock_run_address(db, task, generation, run_id)
     if task.status in {TaskStatus.QUEUED, TaskStatus.RUNNING}:
         try:
             await project_action(
@@ -308,6 +315,43 @@ async def cancel_task(db, identity, task_id, *, generation, run_id):
         "reason": task.reason,
         "stop_intent": task.stop_intent,
     }
+
+
+async def close_task_review(db, identity, task_id, *, generation, run_id):
+    require_write(identity)
+    task = await owned_task(db, identity, task_id, lock=True)
+    if generation != task.current_generation:
+        raise HTTPException(409, "Task execution has changed")
+    await lock_run_address(db, task, generation, run_id)
+    if task.status == TaskStatus.NEEDS_REVIEW:
+        try:
+            # The terminal Run and its already settled Message describe execution.
+            await TaskRepository(db).transition(
+                RunTarget(task.tenant_id, task.id, generation), TaskAction.CLOSE
+            )
+        except TaskConflict:
+            raise HTTPException(409, "Task review cannot be closed") from None
+        review = TaskReview(
+            tenant_id=task.tenant_id,
+            task_id=task.id,
+            run_id=run_id,
+            generation=generation,
+            actor_user_id=identity.user_id,
+            decision="close",
+            result_status=task.status,
+            created_at=task.finished_at,
+        )
+        db.add(review)
+    else:
+        review = await db.get(
+            TaskReview,
+            (task.tenant_id, task.id, run_id, generation),
+            with_for_update=True,
+        )
+        if review is None or review.decision != "close":
+            raise HTTPException(409, "Task review cannot be closed")
+    await db.commit()
+    return {**submission_view(task), "status": review.result_status, "run_id": run_id}
 
 
 async def task_detail(db, identity, task_id):
@@ -360,6 +404,11 @@ async def task_detail(db, identity, task_id):
             )
         )
     current = runs[-1]
+    reviews = await db.scalars(
+        select(TaskReview)
+        .where(TaskReview.tenant_id == task.tenant_id, TaskReview.task_id == task.id)
+        .order_by(TaskReview.generation)
+    )
     retry_available = (
         task.status == TaskStatus.NEEDS_REVIEW
         and task.stop_intent is None
@@ -384,6 +433,14 @@ async def task_detail(db, identity, task_id):
         "last_event_seq": task.next_event_seq - 1,
         "last_event_id": str(task.next_event_seq - 1),
         "retry_available": retry_available,
+        "close_review_available": task.status == TaskStatus.NEEDS_REVIEW,
+        "reviews": [
+            fields(
+                review,
+                "run_id generation actor_user_id decision result_status created_at",
+            )
+            for review in reviews
+        ],
         "runs": [
             {
                 **fields(
