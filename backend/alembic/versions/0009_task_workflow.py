@@ -13,7 +13,7 @@ branch_labels = depends_on = None
 def _tables():
     metadata = MetaData()
     register_task_tables(metadata)
-    return register_task_workflow_tables(metadata)
+    return register_task_workflow_tables(metadata, checkpoints=False)
 
 
 def upgrade():

@@ -305,3 +305,56 @@ test("rejects a mismatched workflow step state and a forged terminal budget even
     );
   }
 });
+
+test("replays recovery provenance before executing the remaining suffix", async () => {
+  const source = {
+    source_run_id: "a6485799-8623-4124-ac8c-b57ee95154a9",
+    source_generation: 1,
+  };
+  const reused = {
+    ...source,
+    step_id: "analyze",
+    step_execution_id: runId,
+    source_step_id: taskId,
+    state: "succeeded",
+  };
+  const generation = { generation: 2 };
+  const types = [];
+  const result = await streamTaskEvents({
+    taskId,
+    lastEventId: "4",
+    fetchImpl: async () =>
+      bytewise(
+        frame(
+          5,
+          "task.workflow_recovery_queued",
+          { ...source, reused_steps: 1 },
+          generation,
+        ) +
+          frame(6, "task.step_reused", reused, generation) +
+          frame(7, "task.succeeded", { task_status: "succeeded" }, generation),
+      ),
+    onEvent: ({ type }) => types.push(type),
+  });
+  assert.deepEqual(types, [
+    "task.workflow_recovery_queued",
+    "task.step_reused",
+    "task.succeeded",
+  ]);
+  assert.equal(result.lastEventId, "7");
+  await assert.rejects(
+    streamTaskEvents({
+      taskId,
+      fetchImpl: async () =>
+        bytewise(
+          frame(
+            1,
+            "task.step_reused",
+            { ...reused, source_generation: 2 },
+            generation,
+          ),
+        ),
+    }),
+    { code: "invalid_stream" },
+  );
+});

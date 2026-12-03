@@ -233,11 +233,12 @@ class WorkflowExecution:
     deadline: float  # Absolute time on the executing event loop's clock.
     authorize: AuthorizeStep = field(repr=False)
     agent_request: RunRequest | None = field(default=None, repr=False)
-    start_step: Callable[[StepDefinition], Awaitable[None]] | None = None
+    start_step: Callable[[StepDefinition, StepPayload], Awaitable[None]] | None = None
     commit_step: Callable[[StepDefinition, StepResult], Awaitable[None]] | None = None
     bind_agent: Callable[[StepDefinition], RunRequest] | None = field(
         default=None, repr=False
     )
+    verified_prefix: tuple[StepResult, ...] = field(default=(), repr=False)
 
 
 def _validate(
@@ -285,8 +286,18 @@ class WorkflowRunner:
             raise ValueError("Workflow execution requires a deadline and authorizer")
         scope = WorkflowScope.model_validate(execution.scope)
         _check_active(execution.deadline)
+        prefix = execution.verified_prefix
+        if len(prefix) > len(definition.steps) or (
+            prefix
+            and not all(
+                (execution.bind_agent, execution.start_step, execution.commit_step)
+            )
+        ):
+            raise ValueError("Workflow recovery requires durable provenance")
         agent_executors = {}
-        for agent in (step for step in definition.steps if step.kind == "agent"):
+        for agent in (
+            step for step in definition.steps[len(prefix) :] if step.kind == "agent"
+        ):
             binding = (
                 execution.bind_agent(agent)
                 if execution.bind_agent
@@ -298,7 +309,10 @@ class WorkflowRunner:
             if not agent_executor.matches(scope):
                 raise WorkflowStepError(agent.step_id, "invalid_agent_binding")
             agent_executors[agent.step_id] = agent_executor
-        if len(agent_executors) > 1:
+        if (
+            agent_executors
+            and sum(step.kind == "agent" for step in definition.steps) > 1
+        ):
             bindings = [executor.request for executor in agent_executors.values()]
             if (
                 not all(
@@ -331,22 +345,26 @@ class WorkflowRunner:
         limit = asyncio.timeout_at(execution.deadline)
         try:
             async with limit:
-                for step in definition.steps:
+                for ordinal, step in enumerate(definition.steps):
+                    _check_active(execution.deadline)
+                    if await execution.authorize(scope, reference, step) is not True:
+                        raise WorkflowStepError(step.step_id, "admission_denied")
+                    _check_active(execution.deadline)
+                    if ordinal < len(prefix):
+                        reused = prefix[ordinal]
+                        results[step.step_id] = reused
+                        data = reused.output.model_dump(mode="python")
+                        continue
                     executor: StepExecutor
                     if step.kind == "agent":
                         executor = agent_executors[step.step_id]
                     else:
                         executor = self._registry.deterministic(step.executor_id)
-                    _check_active(execution.deadline)
-                    if await execution.authorize(scope, reference, step) is not True:
-                        raise WorkflowStepError(step.step_id, "admission_denied")
-                    _check_active(execution.deadline)
-                    if execution.start_step:
-                        await execution.start_step(step)
-                        _check_active(execution.deadline)
                     payload = _validate(
                         executor.input_schema, data, step.step_id, "invalid_input"
                     )
+                    if execution.start_step:
+                        await execution.start_step(step, payload)
                     _check_active(execution.deadline)
                     result = await executor.execute(
                         StepContext(scope, step.step_id, payload)

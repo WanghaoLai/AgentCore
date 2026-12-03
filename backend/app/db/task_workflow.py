@@ -19,7 +19,50 @@ _TASK = ("tenant_id", "task_id")
 _RUN = (*_TASK, "run_id", "generation")
 
 
-def register_task_workflow_tables(metadata):
+def register_task_workflow_tables(metadata, *, checkpoints=True):
+    recovery_columns = (Column("recovery_version", _NUMBER),) if checkpoints else ()
+    step_columns = (
+        (
+            Column("input_digest", _NAME),
+            Column("output_digest", _NAME),
+            Column("checkpoint_event_seq", _TOKENS),
+            Column("source_step_id", ID),
+            UniqueConstraint(*_TASK, "id", name="uq_workflow_step_task_id"),
+            ForeignKeyConstraint(
+                (*_TASK, "source_step_id"),
+                (
+                    "task_workflow_steps.tenant_id",
+                    "task_workflow_steps.task_id",
+                    "task_workflow_steps.id",
+                ),
+                name="fk_workflow_step_source",
+            ),
+            CheckConstraint(
+                "(output_digest IS NULL AND checkpoint_event_seq IS NULL) OR "
+                "(state = 'succeeded' AND input_digest IS NOT NULL AND "
+                "output_digest IS NOT NULL AND checkpoint_event_seq IS NOT NULL)",
+                name="ck_workflow_step_checkpoint",
+            ),
+            CheckConstraint(
+                "source_step_id IS NULL OR (state = 'succeeded' AND trace_id IS NULL "
+                "AND checkpoint_event_seq IS NOT NULL)",
+                name="ck_workflow_step_source",
+            ),
+        )
+        if checkpoints
+        else ()
+    )
+    executed = "source_step_id IS NULL AND " if checkpoints else ""
+    no_runtime = (
+        "(kind = 'deterministic' OR (kind = 'agent' AND source_step_id IS NOT NULL))"
+        if checkpoints
+        else "kind = 'deterministic'"
+    )
+    pending = (
+        "(state = 'pending' OR source_step_id IS NOT NULL)"
+        if checkpoints
+        else "(state = 'pending')"
+    )
     workflows = Table(
         "task_workflows",
         metadata,
@@ -30,6 +73,7 @@ def register_task_workflow_tables(metadata):
         Column("definition_digest", _NAME, nullable=False),
         Column("executor_revisions", JSON, nullable=False),
         Column("input_digest", _NAME, nullable=False),
+        *recovery_columns,
         Column("max_model_attempts", _NUMBER, nullable=False),
         Column("max_tool_calls", _NUMBER, nullable=False),
         Column("max_tokens", _TOKENS, nullable=False),
@@ -62,6 +106,7 @@ def register_task_workflow_tables(metadata):
         Column("started_at", UTC),
         Column("finished_at", UTC),
         Column("output_ciphertext", TEXT),
+        *step_columns,
         ForeignKeyConstraint(
             _TASK,
             ("task_workflows.tenant_id", "task_workflows.task_id"),
@@ -86,12 +131,12 @@ def register_task_workflow_tables(metadata):
             name="ck_workflow_step_state",
         ),
         CheckConstraint(
-            "(kind = 'agent' AND runtime_id IS NOT NULL) OR "
-            "(kind = 'deterministic' AND runtime_id IS NULL)",
+            f"((kind = 'agent' AND {executed}runtime_id IS NOT NULL) OR "
+            f"(runtime_id IS NULL AND {no_runtime}))",
             name="ck_workflow_step_runtime",
         ),
         CheckConstraint(
-            "(state = 'pending') = (started_at IS NULL) AND "
+            f"{pending} = (started_at IS NULL) AND "
             "(state IN ('pending', 'running')) = (finished_at IS NULL) AND "
             "(state = 'succeeded') = (output_ciphertext IS NOT NULL)",
             name="ck_workflow_step_boundaries",

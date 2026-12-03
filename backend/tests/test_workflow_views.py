@@ -190,3 +190,56 @@ async def test_agent_step_traces_join_the_task_run_with_distinct_runtime_identit
             assert metadata[prefix + "step_execution_id"] == step["id"]
             assert metadata[prefix + "run_id"] == step["runtime_id"]
         assert all(PRIVATE_TOPIC.encode() not in payload for payload in wire)
+
+
+@pytest.mark.skipif(
+    os.environ.get("AGENTCORE_BROWSER_TEST") != "1"
+    or os.environ.get("AGENTCORE_REDIS_TEST") != "1",
+    reason="Requires Chromium and private Redis",
+)
+async def test_workflow_browser_requests_recovery_and_shows_original_generation(
+    task_platform, redis_process, controlled, monkeypatch
+):
+    from test_workflow_recovery import interrupt_at
+
+    redis_process.start()
+    password = "workflow recovery browser fixture 456!"
+    async with task_platform(
+        task_workflows_enabled=True, **config(redis_process)
+    ) as platform:
+        task_id, run_id, message = await submitted(platform)
+        await interrupt_at(platform, monkeypatch, message, run_id, step_id="validate")
+        async with platform.sessions.begin() as db:
+            await db.execute(
+                update(User)
+                .where(User.id == platform.graph["user_id"])
+                .values(password_hash=await hash_password(password))
+            )
+        redis = queue_client(platform.settings)
+        process = None
+        try:
+            async with serving(main.app) as url:
+                process = await asyncio.create_subprocess_exec(
+                    "node",
+                    str(ROOT / "frontend/tests/workflow-recovery-browser.mjs"),
+                    url,
+                    f"{platform.graph['user_id']}@test.invalid",
+                    task_id,
+                    env={**os.environ, "AGENTCORE_BROWSER_PASSWORD": password},
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                async with asyncio.timeout(30):
+                    assert await process.stdout.readline() == b"RECOVERY_REPLAYED\n", (
+                        await process.stderr.read()
+                    )
+                    await Relay(platform.sessions, redis, platform.settings).tick()
+                    await run_burst(platform, executor_for(platform))
+                    stdout, stderr = await process.communicate()
+                    assert process.returncode == 0, (stdout + stderr).decode()
+            assert len(controlled) == 1
+        finally:
+            if process is not None and process.returncode is None:
+                process.kill()
+                await process.wait()
+            await redis.aclose(close_connection_pool=True)

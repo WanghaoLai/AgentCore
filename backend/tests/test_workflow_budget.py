@@ -11,6 +11,8 @@ from app.harness.managers import MCPManager, MCPServerSpec
 from app.runtime.configured import ConfiguredNanobotRuntime
 from app.tasks.repository import TaskRepository
 from app.workflows.budget import WorkflowBudget
+from app.workflows.catalog import AnalysisInput
+from app.workflows.execution import AgentInput
 from app.workflows.persistence import change_step, step_query
 from nanobot.agent.tools.mcp import MCPToolWrapper
 from nanobot.providers import factory
@@ -24,6 +26,7 @@ from test_durable_workflows import submitted
 from test_task_delivery_integration import FixtureProvider, task_status
 from test_task_lifecycle_integration import executor_for
 from test_task_schema_mysql import new_id
+from test_task_submission_mysql import SIGNING_KEY
 from test_task_submission_mysql import database_factory as _database_factory
 from test_task_submission_mysql import task_platform as _task_platform
 from test_task_tool_executions import receipts
@@ -135,9 +138,31 @@ async def test_concurrent_and_duplicate_reservations_cannot_reallocate_tokens(
                 run_timeout=timedelta(seconds=20),
             )
             await repo.mark_external_start(target, worker_id=worker_id)
-            await change_step(repo, target, worker_id, "prepare")
-            await change_step(repo, target, worker_id, "prepare", sealed="fixture")
-            await change_step(repo, target, worker_id, "analyze")
+            await change_step(
+                repo,
+                target,
+                worker_id,
+                "prepare",
+                key=SIGNING_KEY,
+                input_payload=AnalysisInput(topic="fixture"),
+            )
+            await change_step(
+                repo,
+                target,
+                worker_id,
+                "prepare",
+                key=SIGNING_KEY,
+                output_json='{"message":"fixture"}',
+                vault=platform.vault,
+            )
+            await change_step(
+                repo,
+                target,
+                worker_id,
+                "analyze",
+                key=SIGNING_KEY,
+                input_payload=AgentInput(message="fixture"),
+            )
             _, agent, _ = (await db.scalars(step_query(run))).all()
         budget = WorkflowBudget(
             platform.sessions, target, worker_id, agent.id, lambda: None

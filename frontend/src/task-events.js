@@ -32,11 +32,13 @@ const eventTypes = new Set([
   "task.native_turn_persisted",
   "task.review_closed",
   "task.workflow_submitted",
+  "task.workflow_recovery_queued",
   "task.workflow_budget_updated",
   "task.step_started",
   "task.step_succeeded",
   "task.step_failed",
   "task.step_interrupted",
+  "task.step_reused",
   "tool.execution_started",
   "tool.execution_succeeded",
   "tool.execution_failed_known_no_effect",
@@ -51,6 +53,13 @@ const toolStates = new Set([
 
 function validEventData(event) {
   const data = event.data;
+  const validSource =
+    typeof data.source_run_id === "string" &&
+    uuid.test(data.source_run_id) &&
+    data.source_run_id !== event.run_id &&
+    Number.isSafeInteger(data.source_generation) &&
+    data.source_generation > 0 &&
+    data.source_generation < event.generation;
   if (event.type === "text.delta") return typeof data.delta === "string";
   if (event.type === "task.workflow_submitted") {
     return (
@@ -69,14 +78,32 @@ function validEventData(event) {
       ["reserved", "settled", "unknown"].includes(data.state)
     );
   }
+  if (event.type === "task.workflow_recovery_queued") {
+    return (
+      !Object.hasOwn(data, "task_status") &&
+      validSource &&
+      Number.isSafeInteger(data.reused_steps) &&
+      data.reused_steps >= 0
+    );
+  }
   if (event.type.startsWith("task.step_")) {
     const phase = event.type.slice("task.step_".length);
+    const state =
+      phase === "started"
+        ? "running"
+        : phase === "reused"
+          ? "succeeded"
+          : phase;
     return (
       !Object.hasOwn(data, "task_status") &&
       uuid.test(data.step_execution_id) &&
       typeof data.step_id === "string" &&
       name.test(data.step_id) &&
-      data.state === (phase === "started" ? "running" : phase)
+      data.state === state &&
+      (phase !== "reused" ||
+        (validSource &&
+          typeof data.source_step_id === "string" &&
+          uuid.test(data.source_step_id)))
     );
   }
   if (event.type.startsWith("tool.execution_")) {

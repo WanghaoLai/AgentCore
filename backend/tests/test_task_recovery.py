@@ -94,6 +94,7 @@ from app.settings import Settings
 from app.tasks.dispatch import RunMessage
 from app.tasks.repository import TaskRepository
 from app.tasks.worker import TaskExecutor
+from app.workflows import durable
 from nanobot.providers import factory
 from nanobot.providers.base import LLMProvider, LLMResponse, LLMUsage
 from nanobot.session.state import SessionState
@@ -130,6 +131,13 @@ async def main():
         SessionState.checkpoint_view = checkpoint
     elif phase == "result":
         TaskRepository.record_committed_result = pause
+    elif phase == "workflow_prefix":
+        original = durable.change_step
+        async def before_review(repo, target, worker, step, **kwargs):
+            if step == "review" and kwargs.get("input_payload") is not None:
+                await pause()
+            await original(repo, target, worker, step, **kwargs)
+        durable.change_step = before_review
     factory.make_provider = lambda *_: Provider(api_key="fixture", provider_name="openai")
     settings = Settings(_env_file=None, data_dir=Path(directory))
     engine = create_engine(DatabaseSettings().model_copy(update={"database": schema}))

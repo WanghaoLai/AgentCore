@@ -18,6 +18,10 @@ export interface TaskEvent {
     version?: number;
     step_id?: string;
     step_execution_id?: string;
+    source_run_id?: string;
+    source_step_id?: string;
+    source_generation?: number;
+    reused_steps?: number;
     state?:
       | "started"
       | "running"

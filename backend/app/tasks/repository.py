@@ -33,6 +33,7 @@ from app.tasks.state import (
     decide_transition,
 )
 from app.workflows.persistence import finish_workflow
+from app.workflows.recovery import recovery_prefix, stage_successor
 
 TEXT_EVENT_CHARS = 4096
 CHECKPOINT_VERSION = 1
@@ -149,6 +150,15 @@ class TaskRepository:
         run.started_at = run.heartbeat_at = now
         run.lease_expires_at = now + lease
         run.run_deadline_at = min(task.deadline_at, now + run_timeout)
+        if run.retry_of_run_id and await self.db.get(
+            TaskWorkflow, (task.tenant_id, task.id)
+        ):
+            source = await self.db.get(
+                TaskRun, run.retry_of_run_id, with_for_update=True
+            )
+            run.run_deadline_at = min(run.run_deadline_at, self._deadline(task, source))
+            if run.run_deadline_at <= now:
+                raise TaskConflict("Workflow execution deadline has elapsed")
         await self._apply(task, run, decision, now)
         await self._close_outbox(run)
         return run
@@ -342,15 +352,17 @@ class TaskRepository:
         queue_timeout: timedelta,
         validate_input: Callable[[AsyncSession, TaskRun], Awaitable[RunRequest | None]],
         allow_read_only: bool = False,
+        workflow_credentials=None,
     ) -> TaskRun:
         """Create one successor for the target Run after checking replay evidence."""
         _require_positive(queue_timeout)
         task = await self._lock_task(target)
         if task is None:
             raise TaskConflict("Task is unavailable")
-        if await self.db.get(
+        workflow = await self.db.get(
             TaskWorkflow, (task.tenant_id, task.id), with_for_update=True
-        ):
+        )
+        if workflow is not None and workflow_credentials is None:
             raise TaskConflict("Workflow step recovery is unavailable")
         if task.current_generation > target.generation:
             successor = await self.db.scalar(
@@ -377,7 +389,17 @@ class TaskRepository:
         now = await self._now()
         if task.current_generation >= task.max_runs or self._deadline(task, run) <= now:
             raise TaskConflict("Safe retry is unavailable")
-        if run.external_start_possible:
+        if workflow is not None:
+            if not await active_writer(
+                self.db, task.tenant_id, task.user_id, lock=True
+            ):
+                raise TaskConflict("Workflow owner no longer has write permission")
+            request = await validate_input(self.db, run)
+            vault, key = workflow_credentials
+            prefix = await recovery_prefix(
+                self.db, task, run, workflow, request, vault, key
+            )
+        elif run.external_start_possible:
             if (
                 not allow_read_only
                 or task.config_version != 2
@@ -409,9 +431,21 @@ class TaskRepository:
         task.current_generation += 1
         task.status = decision.task
         task.reason = None
-        return await self._queue(
-            task, now, queue_timeout, previous=run, event=decision.event
+        successor = await self._queue(
+            task,
+            now,
+            queue_timeout,
+            previous=run,
+            event=decision.event,
+            deadline=self._deadline(task, run)
+            if workflow is not None
+            else task.deadline_at,
         )
+        if workflow is not None:
+            await stage_successor(
+                self, task, run, successor, workflow, request, prefix, vault, key
+            )
+        return successor
 
     async def _checkpoints(self, run):
         return (
@@ -590,7 +624,14 @@ class TaskRepository:
         return (await self.db.scalar(query.limit(1).with_for_update())) is not None
 
     async def _queue(
-        self, task, now, timeout, *, previous=None, event="task.submitted"
+        self,
+        task,
+        now,
+        timeout,
+        *,
+        previous=None,
+        event="task.submitted",
+        deadline=None,
     ):
         run = TaskRun(
             id=str(uuid4()),
@@ -599,7 +640,7 @@ class TaskRepository:
             generation=task.current_generation,
             retry_of_run_id=previous.id if previous is not None else None,
             status=RunStatus.QUEUED,
-            queue_deadline_at=min(task.deadline_at, now + timeout),
+            queue_deadline_at=min(deadline or task.deadline_at, now + timeout),
             created_at=now,
         )
         self.db.add(run)

@@ -248,7 +248,9 @@ async def test_cancel_wins_against_inflight_workflow_model(
                     message.target,
                     worker.worker_id,
                     "analyze",
-                    sealed="late",
+                    key=worker.signing_key,
+                    output_json="late",
+                    vault=platform.vault,
                 )
 
 

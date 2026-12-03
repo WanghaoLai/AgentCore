@@ -1,12 +1,8 @@
 """Bind the sequential runner to one claimed Durable Task Run."""
 
-import hmac
-import json
 import os
 from dataclasses import replace
 from uuid import UUID, uuid5
-
-from pydantic import ValidationError
 
 from app.harness.budget import BudgetLimitError
 from app.harness.governance import BudgetExecutionError
@@ -15,41 +11,49 @@ from app.runtime.privacy import TextRedactor, credential_values
 from app.runtime.types import RunEvent
 from app.tasks.repository import TaskRepository
 from app.tasks.service import TaskInputUnavailable
+from app.tasks.state import TaskConflict
 from app.tasks.tool_executions import ToolLedger
 from app.workflows.budget import WorkflowBudget
-from app.workflows.catalog import REGISTRY, manifest, validate_input
-from app.workflows.definitions import WorkflowRef
-from app.workflows.execution import WorkflowExecution, WorkflowRunner, WorkflowScope
-from app.workflows.persistence import change_step, input_digest, seal_output, step_query
+from app.workflows.catalog import REGISTRY
+from app.workflows.execution import (
+    StepResult,
+    WorkflowExecution,
+    WorkflowRunner,
+    WorkflowScope,
+)
+from app.workflows.persistence import change_step, encode_output, require_resources
+from app.workflows.recovery import load_definition, load_steps, verify_successor
 
 
-async def load_workflow(db, run, request, meta, signing_key):
+async def load_workflow(db, task, run, request, meta, key, vault):
     try:
-        ref = WorkflowRef(workflow_id=meta.workflow_id, version=meta.version)
-        definition, digest, revisions = manifest(ref)
-        data = validate_input(definition, json.loads(request.message))
-    except (KeyError, ValidationError, ValueError, TypeError, RecursionError):
+        await require_resources(db, task)
+        ref, definition, data, revisions = load_definition(run, request, meta, key)
+        steps = await load_steps(db, run, definition, revisions)
+        prefix = ()
+        if run.generation > 1:
+            prefix = await verify_successor(
+                db, task, run, meta, request, vault, key, definition, steps
+            )
+        if any(
+            step.state != "pending"
+            or step.input_digest is not None
+            or step.source_step_id is not None
+            for step in steps[len(prefix) :]
+        ):
+            raise TaskConflict("Workflow suffix is unavailable")
+    except TaskConflict:
         raise TaskInputUnavailable("Stored workflow is unavailable") from None
-    steps = (await db.scalars(step_query(run))).all()
-    if (
-        not hmac.compare_digest(digest, meta.definition_digest)
-        or not hmac.compare_digest(
-            input_digest(signing_key, run, request.message), meta.input_digest
-        )
-        or revisions != meta.executor_revisions
-        or [(s.step_id, s.kind, s.executor_id, s.executor_revision) for s in steps]
-        != [
-            (s.step_id, s.kind, s.executor_id, revisions[s.executor_id])
-            for s in definition.steps
-        ]
-        or any(step.state != "pending" for step in steps)
-    ):
-        raise TaskInputUnavailable("Stored workflow is unavailable")
-    return ref, data, {step.step_id: step for step in steps}
+    return (
+        ref,
+        data,
+        {step.step_id: step for step in steps},
+        tuple(StepResult(evidence.output) for evidence in prefix),
+    )
 
 
 async def execute_workflow(worker, control, request, loaded):
-    ref, data, steps = loaded
+    ref, data, steps, prefix = loaded
     scope = WorkflowScope(
         tenant_id=request.config.tenant_id,
         agent_id=request.config.agent_id,
@@ -61,23 +65,28 @@ async def execute_workflow(worker, control, request, loaded):
         control.ensure_active()
         return bound == scope and reference == ref and step.step_id in steps
 
-    async def start(step):
-        async with worker.sessions.begin() as db:
-            await change_step(
-                TaskRepository(db), control.target, worker.worker_id, step.step_id
-            )
-
-    async def commit(step, result):
-        sealed = seal_output(
-            worker.vault, request.task_id, scope, steps[step.step_id], result
-        )
+    async def start(step, payload):
         async with worker.sessions.begin() as db:
             await change_step(
                 TaskRepository(db),
                 control.target,
                 worker.worker_id,
                 step.step_id,
-                sealed=sealed,
+                key=worker.signing_key,
+                input_payload=payload,
+            )
+
+    async def commit(step, result):
+        encoded = encode_output(step, result)
+        async with worker.sessions.begin() as db:
+            await change_step(
+                TaskRepository(db),
+                control.target,
+                worker.worker_id,
+                step.step_id,
+                key=worker.signing_key,
+                output_json=encoded,
+                vault=worker.vault,
                 trace_id=result.trace_id,
             )
 
@@ -123,6 +132,7 @@ async def execute_workflow(worker, control, request, loaded):
                 start_step=start,
                 commit_step=commit,
                 bind_agent=bind_agent,
+                verified_prefix=prefix,
             ),
         )
     except (BudgetLimitError, BudgetExecutionError) as error:

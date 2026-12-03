@@ -123,5 +123,12 @@ def manifest(ref: WorkflowRef):
 
 
 def validate_input(definition: WorkflowDefinition, data: dict):
-    schema = REGISTRY.deterministic(definition.steps[0].executor_id).input_schema
+    schema, _ = step_schemas(definition.steps[0])
     return schema.model_validate(data, strict=True).model_dump(mode="json")
+
+
+def step_schemas(step: StepDefinition):
+    if step.kind == "agent":
+        return AgentInput, AgentOutput
+    executor = REGISTRY.deterministic(step.executor_id)
+    return executor.input_schema, executor.output_schema

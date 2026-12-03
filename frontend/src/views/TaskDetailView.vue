@@ -81,10 +81,12 @@ const activityNames: Record<string, string> = {
   "task.cancelled": "任务已取消",
   "task.review_closed": "核对已结束",
   "task.workflow_submitted": "工作流已提交",
+  "task.workflow_recovery_queued": "工作流恢复已排队",
   "task.step_started": "步骤开始",
   "task.step_succeeded": "步骤结果已提交",
   "task.step_failed": "步骤失败",
   "task.step_interrupted": "步骤中断",
+  "task.step_reused": "复用已提交步骤",
 };
 const activity = computed(() =>
   tasks.activity
@@ -211,7 +213,7 @@ async function copyTrace(trace: string) {
         :loading="tasks.acting"
         :icon="RotateCcw"
         @click="tasks.act('retry')"
-        >安全重试</el-button
+        >{{ task.workflow ? "安全恢复" : "安全重试" }}</el-button
       >
       <el-button
         v-if="task?.close_review_available && auth.canConfigure"
@@ -288,7 +290,16 @@ async function copyTrace(trace: string) {
           <li v-for="step in workflowSteps" :key="step.id">
             <span
               >{{ step.step_id }}
-              <small>{{ stepStates[step.state] }}</small></span
+              <small>{{
+                step.source ? "已复用" : stepStates[step.state]
+              }}</small></span
+            >
+            <el-button
+              v-if="step.source"
+              size="small"
+              text
+              @click="selectedGeneration = step.source.generation"
+              >来源 第 {{ step.source.generation }} 次</el-button
             >
             <button
               v-if="step.trace_id"

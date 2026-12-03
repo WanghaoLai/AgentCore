@@ -72,7 +72,7 @@
 3. 去做其他事，再进入 **任务中心** 按状态筛选。后台任务的提交内容、过程输出和最终结果都在执行详情查看。工作台对话可在 **会话历史** 找回。
 4. 若进度连接断开，点详情中的 **重新连接** 或 **重新加载**，也可以重新打开任务。页面会回放已保存的进度并继续接收后续事件。
 
-管理员启用 `TASK_WORKFLOWS_ENABLED=true` 后，**新建任务 → 执行方式** 会列出服务端可用的工作流版本。选择版本并填写分析主题，详情可查看每步状态及任务级模型、工具和 Token 预算。中途停止的工作流可查看已有记录并按提示结束核对。 [持久工作流协议与限制](phase5/Phase_5_2_Durable_Workflow_Integration.md)
+管理员启用 `TASK_WORKFLOWS_ENABLED=true` 后，**新建任务 → 执行方式** 会列出服务端可用的工作流版本。选择版本并填写分析主题，详情可查看每步状态及任务级模型、工具和 Token 预算。进入人工核对的工作流若显示 **安全恢复**，可申请从已验证的前序步骤继续。恢复后点击步骤的 **来源** 可查看原执行代次。 [持久工作流协议与限制](phase5/Phase_5_3_Step_Checkpoint_and_Recovery.md)
 
 ### 读懂任务状态
 
@@ -160,7 +160,7 @@ npm ci --prefix frontend
 .venv/bin/alembic -c backend/alembic.ini current
 ```
 
-`current` 应显示 `0009_task_workflow`。仅当数据库尚无用户时，创建第一位所有者。将示例邮箱改成实际使用的邮箱，命令会安全地提示输入 12–128 字符的密码。
+`current` 应显示 `0010_step_checkpoint`。仅当数据库尚无用户时，创建第一位所有者。将示例邮箱改成实际使用的邮箱，命令会安全地提示输入 12–128 字符的密码。
 
 ```bash
 PYTHONPATH=backend .venv/bin/python -m app.bootstrap --email owner@example.com

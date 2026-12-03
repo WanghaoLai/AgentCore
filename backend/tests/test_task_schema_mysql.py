@@ -772,3 +772,77 @@ async def test_database_rejects_invalid_scopes_keys_and_checks(migrated):
                 )
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_step_checkpoint_upgrade_keeps_0009_workflow_without_backfill(
+    database_factory,  # noqa: F811
+):
+    from app.db.task_workflow import TaskWorkflowStep
+
+    prior = "0009_task_workflow"
+    with database_factory() as (engine, name):
+        with engine.begin() as connection:
+            command.upgrade(migration_config(connection), prior)
+            graph = create_graph(connection, durable=True)
+        async_engine = async_for(name)
+        try:
+            async with session_factory(async_engine).begin() as db:
+                run = await TaskRepository(db).create(
+                    task_submission(graph, max_runs=1)
+                )
+            with engine.begin() as connection:
+                connection.execute(
+                    text("""
+                    INSERT INTO task_workflows
+                      (tenant_id, task_id, workflow_id, version, definition_digest, executor_revisions,
+                       input_digest, max_model_attempts, max_tool_calls, max_tokens)
+                    VALUES (:tenant, :task, 'fixture', 1, :digest, '{}', :digest, 2, 0, 40)
+                """),
+                    {"tenant": run.tenant_id, "task": run.task_id, "digest": "a" * 64},
+                )
+                connection.execute(
+                    text("""
+                    INSERT INTO task_workflow_steps
+                      (id, tenant_id, task_id, run_id, generation, ordinal, step_id, kind,
+                       executor_id, executor_revision, state, started_at, finished_at, output_ciphertext)
+                    VALUES (:id, :tenant, :task, :run, 1, 0, 'prepare', 'deterministic',
+                            'prepare', '1', 'succeeded', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 'legacy')
+                """),
+                    {
+                        "id": new_id(),
+                        "tenant": run.tenant_id,
+                        "task": run.task_id,
+                        "run": run.id,
+                    },
+                )
+                config = migration_config(connection)
+                command.upgrade(config, "head")
+                row = connection.execute(
+                    select(
+                        TaskWorkflowStep.output_ciphertext,
+                        TaskWorkflowStep.input_digest,
+                        TaskWorkflowStep.checkpoint_event_seq,
+                        TaskWorkflowStep.source_step_id,
+                    )
+                ).one()
+                assert row == ("legacy", None, None, None)
+                assert connection.scalar(select(TaskWorkflow.recovery_version)) is None
+                assert (
+                    connection.scalar(
+                        select(Task.max_runs).where(Task.id == run.task_id)
+                    )
+                    == 1
+                )
+                command.downgrade(config, prior)
+                command.upgrade(config, "head")
+                connection.execute(update(TaskWorkflow).values(recovery_version=1))
+            with (
+                engine.begin() as connection,
+                pytest.raises(
+                    RuntimeError, match="Workflow checkpoint evidence requires"
+                ),
+            ):
+                command.downgrade(migration_config(connection), prior)
+        finally:
+            await async_engine.dispose()

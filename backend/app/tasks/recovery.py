@@ -25,6 +25,7 @@ class TaskRecovery:
     def __init__(self, settings, vault, signing_key):
         self.queue_timeout = timedelta(seconds=settings.task_queue_timeout_s)
         self.submissions_paused = settings.task_submissions_paused
+        self.workflow_credentials = (vault, signing_key)
         self.execution_request = partial(
             execution_request, settings=settings, vault=vault, signing_key=signing_key
         )
@@ -58,6 +59,7 @@ class TaskRecovery:
                 queue_timeout=self.queue_timeout,
                 validate_input=self.execution_request,
                 allow_read_only=True,
+                workflow_credentials=self.workflow_credentials,
             )
             if not already_retried:
                 await self._reopen_message(db, successor)

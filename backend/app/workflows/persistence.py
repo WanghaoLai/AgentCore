@@ -12,9 +12,14 @@ from app.db.task_workflow import TaskWorkflow, TaskWorkflowReservation, TaskWork
 from app.services.resources import fields
 from app.tasks.state import RunStatus, TaskConflict
 from app.workflows.catalog import canonical_json
+from app.workflows.checkpoint import (
+    OUTPUT_BYTES,
+    RECOVERY_VERSION,
+    output_digest,
+    output_scope,
+    step_input_digest,
+)
 from app.workflows.execution import WorkflowStepError
-
-OUTPUT_BYTES = 32768
 
 
 def input_digest(signing_key, task, encoded):
@@ -36,6 +41,7 @@ async def create_workflow(
         definition_digest=digest,
         executor_revisions=revisions,
         input_digest=input_digest(signing_key, run, encoded),
+        recovery_version=RECOVERY_VERSION,
         max_model_attempts=policy.max_model_attempts,
         max_tool_calls=policy.max_tool_calls,
         max_tokens=min(
@@ -45,26 +51,7 @@ async def create_workflow(
     )
     repo.db.add(meta)
     await repo.db.flush()
-    for ordinal, step in enumerate(definition.steps):
-        step_key = uuid5(UUID(run.id), f"workflow-step:{step.step_id}")
-        repo.db.add(
-            TaskWorkflowStep(
-                id=str(step_key),
-                tenant_id=run.tenant_id,
-                task_id=run.task_id,
-                run_id=run.id,
-                generation=run.generation,
-                ordinal=ordinal,
-                step_id=step.step_id,
-                kind=step.kind,
-                executor_id=step.executor_id,
-                executor_revision=revisions[step.executor_id],
-                runtime_id=str(uuid5(step_key, "runtime"))
-                if step.kind == "agent"
-                else None,
-                state="pending",
-            )
-        )
+    repo.db.add_all(workflow_steps(run, definition, revisions))
     repo._record_event(
         await repo.db.get(Task, run.task_id),
         run,
@@ -72,6 +59,27 @@ async def create_workflow(
         run.created_at,
         {"workflow_id": definition.workflow_id, "version": definition.version},
     )
+
+
+def workflow_steps(run, definition, revisions):
+    for ordinal, step in enumerate(definition.steps):
+        step_key = uuid5(UUID(run.id), f"workflow-step:{step.step_id}")
+        yield TaskWorkflowStep(
+            id=str(step_key),
+            tenant_id=run.tenant_id,
+            task_id=run.task_id,
+            run_id=run.id,
+            generation=run.generation,
+            ordinal=ordinal,
+            step_id=step.step_id,
+            kind=step.kind,
+            executor_id=step.executor_id,
+            executor_revision=revisions[step.executor_id],
+            runtime_id=str(uuid5(step_key, "runtime"))
+            if step.kind == "agent"
+            else None,
+            state="pending",
+        )
 
 
 def step_query(run):
@@ -116,7 +124,18 @@ async def require_resources(db, task):
         raise TaskConflict("Workflow resources are unavailable")
 
 
-async def change_step(repo, target, worker_id, step_id, *, sealed=None, trace_id=None):
+async def change_step(
+    repo,
+    target,
+    worker_id,
+    step_id,
+    *,
+    key,
+    input_payload=None,
+    output_json=None,
+    vault=None,
+    trace_id=None,
+):
     task, run, _ = await repo.check_external_admission(
         target, worker_id=worker_id, for_new_work=True
     )
@@ -127,19 +146,30 @@ async def change_step(repo, target, worker_id, step_id, *, sealed=None, trace_id
     if repo._deadline(task, run) <= now:
         raise TaskConflict("Workflow deadline elapsed")
     steps = (await repo.db.scalars(step_query(run).with_for_update())).all()
+    meta = await repo.db.get(
+        TaskWorkflow, (task.tenant_id, task.id), with_for_update=True
+    )
+    if meta is None or meta.recovery_version not in {None, RECOVERY_VERSION}:
+        raise TaskConflict("Workflow recovery protocol is unavailable")
     step = next((entry for entry in steps if entry.step_id == step_id), None)
-    expected = "pending" if sealed is None else "running"
+    expected = "pending" if output_json is None else "running"
     if (
         step is None
         or step.state != expected
         or any(prior.state != "succeeded" for prior in steps[: step.ordinal])
     ):
         raise TaskConflict("Workflow step boundary is unavailable")
-    if sealed is None:
+    if output_json is None:
         step.state = "running"
         step.started_at = now
+        if meta.recovery_version:
+            if input_payload is None:
+                raise TaskConflict("Workflow step input is unavailable")
+            step.input_digest = step_input_digest(key, meta, step, input_payload)
         step_event(repo, task, run, step, now, "started")
     else:
+        if not output_json or len(output_json.encode()) > OUTPUT_BYTES or vault is None:
+            raise WorkflowStepError(step_id, "invalid_output")
         if step.kind == "agent" and await repo.db.scalar(
             select(TaskWorkflowReservation.id)
             .where(
@@ -156,7 +186,14 @@ async def change_step(repo, target, worker_id, step_id, *, sealed=None, trace_id
             raise TaskConflict("Workflow consumption has not settled")
         step.state = "succeeded"
         step.finished_at = now
-        step.output_ciphertext = sealed
+        step.output_ciphertext = vault.encrypt_workflow_output(
+            output_json, **output_scope(task, step)
+        )
+        if meta.recovery_version:
+            if not step.input_digest:
+                raise TaskConflict("Workflow step input is unavailable")
+            step.checkpoint_event_seq = task.next_event_seq
+            step.output_digest = output_digest(key, task, meta, step, output_json)
         if (
             step.runtime_id
             and isinstance(trace_id, str)
@@ -167,19 +204,17 @@ async def change_step(repo, target, worker_id, step_id, *, sealed=None, trace_id
     await repo.db.flush()
 
 
-def seal_output(vault, task_id, scope, step, result):
+def encode_output(step, result):
     try:
         encoded = canonical_json(result.output.model_dump(mode="json"))
     except (ValueError, TypeError):
         raise WorkflowStepError(step.step_id, "invalid_output") from None
     if len(encoded.encode()) > OUTPUT_BYTES:
         raise WorkflowStepError(step.step_id, "invalid_output")
-    return vault.encrypt_workflow_output(
-        encoded, tenant=scope.tenant_id, owner=scope.user_id, task=task_id, step=step.id
-    )
+    return encoded
 
 
-def step_event(repo, task, run, step, now, phase):
+def step_payload(step):
     payload = {
         "step_id": step.step_id,
         "step_execution_id": step.id,
@@ -187,7 +222,11 @@ def step_event(repo, task, run, step, now, phase):
     }
     if step.reason:
         payload["reason"] = step.reason
-    repo._record_event(task, run, f"task.step_{phase}", now, payload)
+    return payload
+
+
+def step_event(repo, task, run, step, now, phase):
+    repo._record_event(task, run, f"task.step_{phase}", now, step_payload(step))
 
 
 async def finish_workflow(repo, task, run, target, decision, now):
@@ -250,6 +289,8 @@ async def workflow_view(db, task, runs):
             )
         ).all()
     )
+    steps = [step for run in runs for step in await db.scalars(step_query(run))]
+    by_id = {step.id: step for step in steps}
     return {
         "kind": "workflow",
         "budget": {
@@ -262,15 +303,23 @@ async def workflow_view(db, task, runs):
             "unknown": reservations.get("unknown", 0),
         },
         "workflow": fields(
-            meta, "workflow_id version definition_digest executor_revisions"
+            meta,
+            "workflow_id version definition_digest executor_revisions recovery_version",
         ),
         "steps": [
-            fields(
-                step,
-                "id run_id generation ordinal step_id kind executor_id executor_revision"
-                " runtime_id trace_id state reason started_at finished_at",
-            )
-            for run in runs
-            for step in await db.scalars(step_query(run))
+            {
+                **fields(
+                    step,
+                    "id run_id generation ordinal step_id kind executor_id executor_revision"
+                    " runtime_id trace_id state reason started_at finished_at",
+                ),
+                "checkpoint_event_id": str(step.checkpoint_event_seq)
+                if step.checkpoint_event_seq
+                else None,
+                "source": fields(source, "id run_id generation")
+                if (source := by_id.get(step.source_step_id))
+                else None,
+            }
+            for step in steps
         ],
     }

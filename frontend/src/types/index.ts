@@ -162,6 +162,8 @@ export interface WorkflowStep {
   reason: string | null;
   started_at: string | null;
   finished_at: string | null;
+  checkpoint_event_id?: string | null;
+  source?: { id: string; run_id: string; generation: number } | null;
 }
 
 export interface WorkflowBudget {
@@ -234,6 +236,7 @@ export interface TaskDetail extends TaskSummary {
   workflow?: WorkflowRef & {
     definition_digest: string;
     executor_revisions: Record<string, string>;
+    recovery_version?: number | null;
   };
   steps?: WorkflowStep[];
   budget?: WorkflowBudget;

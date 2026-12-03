@@ -39,6 +39,7 @@ from app.tasks.state import (
     ToolOutcomeUnresolved,
 )
 from app.workflows.catalog import canonical_json, manifest, validate_input
+from app.workflows.checkpoint import RECOVERY_VERSION
 from app.workflows.persistence import create_workflow, workflow_view
 
 
@@ -193,7 +194,7 @@ async def submit_task(
                 config_version=2,
                 config_ref=model_id,
                 config_digest=fingerprint,
-                max_runs=1 if workflow else settings.task_max_runs,
+                max_runs=settings.task_max_runs,
                 timeout=timedelta(
                     seconds=settings.task_queue_timeout_s + settings.task_run_timeout_s
                 ),
@@ -437,8 +438,7 @@ async def task_detail(db, identity, task_id):
         .order_by(TaskReview.generation)
     )
     retry_available = (
-        not workflow
-        and task.status == TaskStatus.NEEDS_REVIEW
+        task.status == TaskStatus.NEEDS_REVIEW
         and task.stop_intent is None
         and task.current_generation < task.max_runs
         and current.reason in {TaskReason.LEASE_EXPIRED, TaskReason.WORKER_SHUTDOWN}
@@ -451,6 +451,27 @@ async def task_detail(db, identity, task_id):
             for checkpoint in checkpoints.get(current.id, [])
         )
     )
+    if workflow:
+        budget = workflow["budget"]
+        needs_model = any(
+            step["generation"] == current.generation
+            and step["kind"] == "agent"
+            and step["state"] != "succeeded"
+            for step in workflow["steps"]
+        )
+        retry_available = (
+            retry_available
+            and workflow["workflow"]["recovery_version"] == RECOVERY_VERSION
+            and not unsafe_tool_runs
+            and budget["in_flight"] == budget["unknown"] == 0
+            and (
+                not needs_model
+                or (
+                    budget["model_attempts"] < budget["max_model_attempts"]
+                    and budget["tokens_charged"] < budget["max_tokens"]
+                )
+            )
+        )
     return {
         **submission_view(task),
         **workflow,

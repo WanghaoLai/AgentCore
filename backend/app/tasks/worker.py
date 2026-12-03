@@ -137,17 +137,19 @@ class TaskExecutor:
                 vault=self.vault,
                 signing_key=self.signing_key,
             )
-            metadata = await db.get(TaskWorkflow, (run.tenant_id, run.task_id))
-            workflow = (
-                await load_workflow(db, run, request, metadata, self.signing_key)
-                if metadata is not None
-                else None
-            )
         control.ensure_active()
         async with self.sessions.begin() as db:
-            await TaskRepository(db).mark_external_start(
-                control.target, worker_id=self.worker_id
-            )
+            repo = TaskRepository(db)
+            await repo.mark_external_start(control.target, worker_id=self.worker_id)
+            metadata = await db.get(TaskWorkflow, (run.tenant_id, run.task_id))
+            workflow = None
+            if metadata is not None:
+                task, owned, _ = await repo.check_external_admission(
+                    control.target, worker_id=self.worker_id, for_new_work=True
+                )
+                workflow = await load_workflow(
+                    db, task, owned, request, metadata, self.signing_key, self.vault
+                )
         control.ensure_active()
         if workflow is not None:
             return await execute_workflow(self, control, request, workflow)

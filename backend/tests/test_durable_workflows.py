@@ -157,7 +157,7 @@ async def test_step_commit_failure_holds_successors_and_expiry_blocks_retry(
             raise OperationalError("fixture failed before commit", None, RuntimeError())
 
     monkeypatch.setattr(persistence, "step_event", fault)
-    async with task_platform(task_workflows_enabled=True) as platform:
+    async with task_platform(task_workflows_enabled=True, task_max_runs=1) as platform:
         task_id, run_id, message = await submitted(platform)
         with pytest.raises(OperationalError):
             await executor_for(platform).execute(message)
