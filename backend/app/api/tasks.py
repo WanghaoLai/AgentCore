@@ -8,6 +8,8 @@ from pydantic import Field
 
 from app.api.contracts import Input
 from app.api.streaming import EventStreamingResponse
+from app.artifacts.access import read_deliverables
+from app.artifacts.types import ArtifactMetadata, file_contract
 from app.auth import DB, CurrentUser
 from app.services.credentials import vault
 from app.tasks.events import task_event_stream, validate_cursor
@@ -114,6 +116,72 @@ async def detail(
     if settings.task_submissions_paused:
         result["retry_available"] = False
     return result
+
+
+@router.get("/{task_id}/artifacts")
+async def list_artifacts(
+    task_id: UUID, request: Request, response: Response, identity: CurrentUser, db: DB
+) -> dict[Literal["items"], list[ArtifactMetadata]]:
+    settings = task_settings(request)
+    entries = await read_deliverables(
+        db,
+        identity,
+        str(task_id),
+        vault(request),
+        request.app.state.signing_key,
+        settings.data_dir,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"items": [metadata for metadata, _ in entries]}
+
+
+async def _read_artifact(task_id, artifact_id, request, identity, db):
+    settings = task_settings(request)
+    for metadata, record in await read_deliverables(
+        db,
+        identity,
+        str(task_id),
+        vault(request),
+        request.app.state.signing_key,
+        settings.data_dir,
+    ):
+        if metadata.id == artifact_id:
+            return metadata, record
+    raise HTTPException(
+        404, "Artifact not found", headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.get("/{task_id}/artifacts/{artifact_id}")
+async def artifact_detail(
+    task_id: UUID,
+    artifact_id: UUID,
+    request: Request,
+    response: Response,
+    identity: CurrentUser,
+    db: DB,
+) -> ArtifactMetadata:
+    metadata, _ = await _read_artifact(task_id, artifact_id, request, identity, db)
+    response.headers["Cache-Control"] = "no-store"
+    return metadata
+
+
+@router.get("/{task_id}/artifacts/{artifact_id}/download", response_class=Response)
+async def download_artifact(
+    task_id: UUID, artifact_id: UUID, request: Request, identity: CurrentUser, db: DB
+):
+    metadata, record = await _read_artifact(task_id, artifact_id, request, identity, db)
+    _, media_type = file_contract(record.slot)
+    return Response(
+        record.content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Disposition": f'attachment; filename="{metadata.filename}"',
+            "Content-Security-Policy": "sandbox",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post("/{task_id}/cancel")

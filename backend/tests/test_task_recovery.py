@@ -131,13 +131,14 @@ async def main():
         SessionState.checkpoint_view = checkpoint
     elif phase == "result":
         TaskRepository.record_committed_result = pause
-    elif phase == "workflow_prefix":
+    elif phase in {"workflow_prefix", "workflow_artifacts"}:
         original = durable.change_step
-        async def before_review(repo, target, worker, step, **kwargs):
-            if step == "review" and kwargs.get("input_payload") is not None:
+        stop_step = "review" if phase == "workflow_prefix" else "report"
+        async def before_step(repo, target, worker, step, **kwargs):
+            if step == stop_step and kwargs.get("input_payload") is not None:
                 await pause()
-            await original(repo, target, worker, step, **kwargs)
-        durable.change_step = before_review
+            return await original(repo, target, worker, step, **kwargs)
+        durable.change_step = before_step
     factory.make_provider = lambda *_: Provider(api_key="fixture", provider_name="openai")
     settings = Settings(_env_file=None, data_dir=Path(directory))
     engine = create_engine(DatabaseSettings().model_copy(update={"database": schema}))

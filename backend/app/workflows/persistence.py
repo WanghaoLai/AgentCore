@@ -6,12 +6,13 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, select
 
+from app.artifacts.service import ArtifactService, ArtifactUnavailable
 from app.db.schema import Agent, ModelConfig
 from app.db.task_schema import Task
 from app.db.task_workflow import TaskWorkflow, TaskWorkflowReservation, TaskWorkflowStep
 from app.services.resources import fields
 from app.tasks.state import RunStatus, TaskConflict
-from app.workflows.catalog import canonical_json
+from app.workflows.catalog import canonical_json, step_artifact_slots
 from app.workflows.checkpoint import (
     OUTPUT_BYTES,
     RECOVERY_VERSION,
@@ -135,6 +136,8 @@ async def change_step(
     output_json=None,
     vault=None,
     trace_id=None,
+    artifact_drafts=(),
+    artifact_secrets=frozenset(),
 ):
     task, run, _ = await repo.check_external_admission(
         target, worker_id=worker_id, for_new_work=True
@@ -159,6 +162,7 @@ async def change_step(
         or any(prior.state != "succeeded" for prior in steps[: step.ordinal])
     ):
         raise TaskConflict("Workflow step boundary is unavailable")
+    artifacts = ()
     if output_json is None:
         step.state = "running"
         step.started_at = now
@@ -184,6 +188,26 @@ async def change_step(
             .with_for_update()
         ):
             raise TaskConflict("Workflow consumption has not settled")
+        slots = step_artifact_slots(step.kind, step.executor_id)
+        if slots or artifact_drafts:
+            if meta.recovery_version != RECOVERY_VERSION:
+                raise WorkflowStepError(step_id, "invalid_output")
+            try:
+                artifacts = await ArtifactService(vault, key).register(
+                    repo.db,
+                    task,
+                    run,
+                    step,
+                    now,
+                    artifact_drafts,
+                    slots,
+                    secrets=artifact_secrets,
+                )
+            except ArtifactUnavailable:
+                raise WorkflowStepError(step_id, "invalid_output") from None
+            step.artifact_refs = [
+                item.reference.model_dump(mode="json") for item in artifacts
+            ]
         step.state = "succeeded"
         step.finished_at = now
         step.output_ciphertext = vault.encrypt_workflow_output(
@@ -202,6 +226,7 @@ async def change_step(
             step.trace_id = trace_id
         step_event(repo, task, run, step, now, "succeeded")
     await repo.db.flush()
+    return artifacts
 
 
 def encode_output(step, result):

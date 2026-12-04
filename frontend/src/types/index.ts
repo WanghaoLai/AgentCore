@@ -166,6 +166,18 @@ export interface WorkflowStep {
   source?: { id: string; run_id: string; generation: number } | null;
 }
 
+export interface TaskArtifact {
+  id: string;
+  filename: string;
+  format: "json" | "markdown";
+  size_bytes: number;
+  step_id: string;
+  step_execution_id: string;
+  run_id: string;
+  generation: number;
+  created_at: string;
+}
+
 export interface WorkflowBudget {
   max_model_attempts: number;
   max_tool_calls: number;

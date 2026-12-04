@@ -160,7 +160,7 @@ npm ci --prefix frontend
 .venv/bin/alembic -c backend/alembic.ini current
 ```
 
-`current` 应显示 `0010_step_checkpoint`。仅当数据库尚无用户时，创建第一位所有者。将示例邮箱改成实际使用的邮箱，命令会安全地提示输入 12–128 字符的密码。
+`current` 应显示 `0011_task_artifacts`。仅当数据库尚无用户时，创建第一位所有者。将示例邮箱改成实际使用的邮箱，命令会安全地提示输入 12–128 字符的密码。
 
 ```bash
 PYTHONPATH=backend .venv/bin/python -m app.bootstrap --email owner@example.com

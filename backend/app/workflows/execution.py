@@ -8,6 +8,12 @@ from typing import Annotated, Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from app.artifacts.types import (
+    MAX_STEP_ARTIFACTS,
+    ArtifactDraft,
+    ArtifactSlot,
+    CommittedArtifact,
+)
 from app.runtime.base import AgentRuntime
 from app.runtime.configured import ConfiguredNanobotRuntime
 from app.runtime.types import RunRequest, RunResult
@@ -60,12 +66,14 @@ class StepContext(Generic[InputT]):
     scope: WorkflowScope
     step_id: str
     input: InputT = field(repr=False)
+    artifacts: tuple[CommittedArtifact, ...] = field(default=(), repr=False)
 
 
 @dataclass(frozen=True, slots=True)
 class StepResult(Generic[OutputT]):
     output: OutputT = field(repr=False)
     trace_id: str | None = None
+    drafts: tuple[ArtifactDraft, ...] = field(default=(), repr=False)
 
 
 class StepExecutor(Protocol[InputT, OutputT]):
@@ -105,12 +113,16 @@ class DeterministicStepExecutor(Generic[InputT, OutputT]):
     input_schema: type[InputT]
     output_schema: type[OutputT]
     handler: Callable[[StepContext[InputT]], Awaitable[StepResult[OutputT]]]
+    artifact_slots: tuple[ArtifactSlot, ...] = ()
 
     def __post_init__(self):
         if not (
             issubclass(self.input_schema, StepPayload)
             and issubclass(self.output_schema, StepPayload)
             and callable(self.handler)
+            and len(self.artifact_slots) <= MAX_STEP_ARTIFACTS
+            and len({slot.key for slot in self.artifact_slots})
+            == len(self.artifact_slots)
         ):
             raise TypeError("Invalid deterministic executor registration")
 
@@ -234,11 +246,18 @@ class WorkflowExecution:
     authorize: AuthorizeStep = field(repr=False)
     agent_request: RunRequest | None = field(default=None, repr=False)
     start_step: Callable[[StepDefinition, StepPayload], Awaitable[None]] | None = None
-    commit_step: Callable[[StepDefinition, StepResult], Awaitable[None]] | None = None
+    commit_step: (
+        Callable[
+            [StepDefinition, StepResult],
+            Awaitable[tuple[CommittedArtifact, ...] | None],
+        ]
+        | None
+    ) = None
     bind_agent: Callable[[StepDefinition], RunRequest] | None = field(
         default=None, repr=False
     )
     verified_prefix: tuple[StepResult, ...] = field(default=(), repr=False)
+    restored_artifacts: tuple[CommittedArtifact, ...] = field(default=(), repr=False)
 
 
 def _validate(
@@ -287,10 +306,14 @@ class WorkflowRunner:
         scope = WorkflowScope.model_validate(execution.scope)
         _check_active(execution.deadline)
         prefix = execution.verified_prefix
-        if len(prefix) > len(definition.steps) or (
-            prefix
-            and not all(
-                (execution.bind_agent, execution.start_step, execution.commit_step)
+        if (
+            (execution.restored_artifacts and not prefix)
+            or len(prefix) > len(definition.steps)
+            or (
+                prefix
+                and not all(
+                    (execution.bind_agent, execution.start_step, execution.commit_step)
+                )
             )
         ):
             raise ValueError("Workflow recovery requires durable provenance")
@@ -342,6 +365,7 @@ class WorkflowRunner:
                 )
 
         results = {}
+        predecessor_artifacts = execution.restored_artifacts
         limit = asyncio.timeout_at(execution.deadline)
         try:
             async with limit:
@@ -367,12 +391,13 @@ class WorkflowRunner:
                         await execution.start_step(step, payload)
                     _check_active(execution.deadline)
                     result = await executor.execute(
-                        StepContext(scope, step.step_id, payload)
+                        StepContext(scope, step.step_id, payload, predecessor_artifacts)
                     )
                     _check_active(execution.deadline)
                     if (
                         type(result) is not StepResult
                         or type(result.output) is not executor.output_schema
+                        or (result.drafts and execution.commit_step is None)
                     ):
                         raise WorkflowStepError(step.step_id, "invalid_output")
                     output = _validate(
@@ -385,12 +410,14 @@ class WorkflowRunner:
                     if await execution.authorize(scope, reference, step) is not True:
                         raise WorkflowStepError(step.step_id, "admission_denied")
                     _check_active(execution.deadline)
-                    result = StepResult(output, result.trace_id)
                     data = output.model_dump(mode="python")
                     if execution.commit_step:
-                        await execution.commit_step(step, result)
+                        committed = await execution.commit_step(
+                            step, StepResult(output, result.trace_id, result.drafts)
+                        )
                         _check_active(execution.deadline)
-                    results[step.step_id] = result
+                        predecessor_artifacts = committed or ()
+                    results[step.step_id] = StepResult(output, result.trace_id)
                 _check_active(execution.deadline)
         except TimeoutError:
             if limit.expired():

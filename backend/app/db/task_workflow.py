@@ -27,6 +27,7 @@ def register_task_workflow_tables(metadata, *, checkpoints=True):
             Column("output_digest", _NAME),
             Column("checkpoint_event_seq", _TOKENS),
             Column("source_step_id", ID),
+            Column("artifact_refs", JSON(none_as_null=True)),
             UniqueConstraint(*_TASK, "id", name="uq_workflow_step_task_id"),
             ForeignKeyConstraint(
                 (*_TASK, "source_step_id"),

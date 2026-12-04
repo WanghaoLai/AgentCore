@@ -1,8 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { RouterLink, useRoute } from "vue-router";
-import { ArrowLeft, Copy, RefreshCw, RotateCcw, Square } from "lucide-vue-next";
+import {
+  ArrowLeft,
+  Copy,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  Square,
+} from "lucide-vue-next";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { downloadTaskArtifact, getTaskArtifacts } from "@/api/tasks";
 import MarkdownContent from "@/components/MarkdownContent.vue";
 import PageHeading from "@/components/PageHeading.vue";
 import TaskStatusBadge from "@/components/TaskStatusBadge.vue";
@@ -10,7 +18,7 @@ import ToolTimeline from "@/components/ToolTimeline.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { TaskRun, ToolCall, WorkflowStep } from "@/types";
+import type { TaskArtifact, TaskRun, ToolCall, WorkflowStep } from "@/types";
 import { taskReason, taskTime } from "@/utils/tasks";
 
 const auth = useAuthStore(),
@@ -19,6 +27,15 @@ const auth = useAuthStore(),
   route = useRoute();
 const selectedGeneration = ref<number | null>(null);
 const task = computed(() => tasks.detail);
+const artifactTask = computed(() =>
+  task.value?.workflow && task.value.status === "succeeded"
+    ? task.value.task_id
+    : null,
+);
+const artifacts = ref<TaskArtifact[]>([]);
+const artifactError = ref(false);
+const downloading = ref<string | null>(null);
+let artifactScope: AbortSignal | undefined;
 const agent = computed(
   () =>
     workspace.agents.find((item) => item.id === task.value?.agent_id)?.name ||
@@ -128,6 +145,43 @@ watch(
   { immediate: true },
 );
 onBeforeUnmount(tasks.closeDetail);
+
+watch(artifactTask, async (taskId, _, cleanup) => {
+  artifacts.value = [];
+  artifactError.value = false;
+  downloading.value = null;
+  if (!taskId) return;
+  const request = new AbortController();
+  artifactScope = request.signal;
+  cleanup(() => request.abort());
+  try {
+    const items = await getTaskArtifacts(taskId, request.signal);
+    if (!request.signal.aborted) artifacts.value = items;
+  } catch {
+    if (!request.signal.aborted) artifactError.value = true;
+  }
+});
+
+async function download(artifact: TaskArtifact) {
+  const taskId = artifactTask.value;
+  const signal = artifactScope;
+  if (!taskId || !signal || signal.aborted || downloading.value) return;
+  downloading.value = artifact.id;
+  try {
+    const blob = await downloadTaskArtifact(taskId, artifact.id, signal);
+    if (signal.aborted) return;
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = artifact.filename;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    if (!signal.aborted) ElMessage.error("产物下载失败，请重新加载任务详情。");
+  } finally {
+    if (!signal.aborted) downloading.value = null;
+  }
+}
 
 async function cancel() {
   const target = task.value;
@@ -384,6 +438,37 @@ async function copyTrace(trace: string) {
                   : "暂无可显示的结果。"
               }}
             </p>
+          </section>
+          <section
+            v-if="artifacts.length || artifactError"
+            class="surface task-section"
+            aria-labelledby="task-artifacts"
+          >
+            <h2 id="task-artifacts">交付产物</h2>
+            <p v-if="artifactError" class="task-muted" role="alert">
+              无法读取交付产物，请重新加载任务详情。
+            </p>
+            <ul v-else class="task-events artifact-list">
+              <li v-for="artifact in artifacts" :key="artifact.id">
+                <div>
+                  <strong>{{ artifact.filename }}</strong>
+                  <small>
+                    {{ artifact.format === "json" ? "JSON" : "Markdown" }} ·
+                    {{ artifact.size_bytes }} B · {{ artifact.step_id }} · 第
+                    {{ artifact.generation }} 次执行
+                  </small>
+                </div>
+                <el-button
+                  size="small"
+                  :icon="Download"
+                  :loading="downloading === artifact.id"
+                  :disabled="downloading !== null"
+                  :aria-label="`下载 ${artifact.filename}`"
+                  @click="download(artifact)"
+                  >下载</el-button
+                >
+              </li>
+            </ul>
           </section>
           <section
             v-if="activity.length"
@@ -663,6 +748,13 @@ dd code {
 .task-checkpoints time,
 .task-events small {
   color: #596a80;
+}
+.artifact-list li {
+  align-items: center;
+}
+.artifact-list small {
+  display: block;
+  margin-top: 3px;
 }
 .run-panel :deep(.tool-row) {
   flex-wrap: wrap;

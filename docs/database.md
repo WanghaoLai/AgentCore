@@ -1,6 +1,6 @@
 # MySQL 数据库设计
 
-当前版本要求 `0010_step_checkpoint`。0010 扩展现有工作流元数据与步骤表，新增恢复协议版本、步骤摘要、事件锚点和来源。历史记录保留原有语义。 [Phase 5.3 迁移与验收](phase5/Phase_5_3_Step_Checkpoint_and_Recovery.md) 0009 为持久任务新增工作流配置、步骤记录和预算预留三张表，沿用原任务和租约。0008 为持久任务新增人工核对决定表。0007 新增独立的会话删除意图与审计表。0006 增加持久化任务数据契约，包括六张任务表和会话执行模式。0003–0005 的模型凭据和消息安全错误码继续有效。 [Phase 5.2 迁移与验收](phase5/Phase_5_2_Durable_Workflow_Integration.md) · [Phase 4.4 验收](phase4/Phase_4_4_Task_Review_Management.md) · [Task 3.2 验收](phase3-task3.2.md) · [模型配置](model-configuration.md) · [Phase 2 迁移记录](phase2-convergence.md)
+当前版本要求 `0011_task_artifacts`。该版本为工作流步骤增加签名产物引用，新增原始产物记录，并以组合外键关联生产步骤和成功事件。0010 保存步骤恢复版本、摘要、事件锚点和来源。历史工作流记录继续按原协议读取。 [Phase 5.4 迁移与验收](phase5/Phase_5_4_Artifact_Management.md) · [Phase 5.3 迁移与验收](phase5/Phase_5_3_Step_Checkpoint_and_Recovery.md)
 
 
 当前使用 MySQL（最低 8.0.16）、SQLAlchemy 2.x、asyncmy 与 Alembic。连接现有 `agentcore` 数据库，不自动创建或重置业务库。安装和完整操作见 [Phase 1 文档](phase1.md)。
@@ -15,7 +15,7 @@ PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini current
 PYTHONPATH=backend .venv/bin/alembic -c backend/alembic.ini check
 ```
 
-`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。`0007_session_lifecycle` 保存会话删除意图、尝试计数和最终状态。`0008_task_review` 追加记录已受理的人工关闭和安全重试。`0009_task_workflow` 保存工作流运行事实，存在相关记录时拒绝降级。`0010_step_checkpoint` 在原表保留步骤证据和来源外键，有恢复协议的记录存在时拒绝降级。当前共有 20 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
+`0001_initial` 核对旧结构及 checksum 后接入已有库，也支持初始化空库。`0002_frontend_fields` 增加前端展示字段，`0003_model_credentials` 增加个人凭据及归属，`0004_harness_stop_reasons` 和 `0005_loop_stop_reason` 扩展消息错误码 CHECK。`0006_durable_tasks` 给旧会话设置默认执行模式 `chat`，保留已有消息和凭据。`0007_session_lifecycle` 保存会话删除意图、尝试计数和最终状态。`0008_task_review` 追加记录已受理的人工关闭和安全重试。`0009_task_workflow` 保存工作流运行事实，存在相关记录时拒绝降级。`0010_step_checkpoint` 在原表保留步骤证据和来源外键，有恢复协议的记录存在时拒绝降级。`0011_task_artifacts` 在已有产物或步骤引用时拒绝降级。当前共有 21 张业务表，`schema_migrations` 和 `alembic_version` 记录迁移版本。
 
 升级前停止业务写入、备份数据库与凭据加密主密钥，并在随机测试库验证还原。备份不得提交 Git。启用数据库后，应用启动要求迁移到当前版本。0004/0005 发现对应停止记录时拒绝降级，0006 发现 durable 会话或任务记录时拒绝删除新增结构。0008 已存在核对记录时拒绝降级。
 
@@ -41,6 +41,9 @@ erDiagram
     task_runs ||--|| task_outbox : dispatches
     task_runs ||--o{ tool_executions : records
     task_runs ||--o| task_reviews : reviewed_by
+    task_runs ||--o{ task_workflow_steps : executes
+    task_workflow_steps ||--o{ task_artifacts : produces
+    task_events ||--o{ task_artifacts : anchors
 ```
 
 | 表 | 主要字段与用途 |
@@ -61,6 +64,10 @@ erDiagram
 | tool_executions | 单次调用凭据、效果状态、可选下游操作键及操作认领引用 |
 | session_deletions | 会话删除意图、尝试计数与完成状态 |
 | task_reviews | 源 Run 的租户、任务与代次，操作者、决定、结果状态与记录时间 |
+| task_workflows | 工作流版本、定义与输入摘要、执行器修订、恢复协议及任务预算 |
+| task_workflow_steps | 步骤代次、状态、加密输出、输入输出摘要、成功事件、原始来源和产物引用 |
+| task_workflow_reservations | 按工作流步骤记录模型和工具的额度预留、结算与未知消耗 |
+| task_artifacts | 原始生产步骤与提交事件作用域、固定格式和可见性、字节数、签名摘要及加密内容 |
 
 实体 ID 使用 UUID CHAR(36)/ascii_bin；角色以 code 为主键。业务表使用 InnoDB、utf8mb4_unicode_ci、DATETIME(6)，时间解释为 UTC。MySQL 未提供 INSERT RETURNING，异步 ORM 在 awaited flush 中主动读取服务器默认字段，避免序列化时隐式 IO。
 

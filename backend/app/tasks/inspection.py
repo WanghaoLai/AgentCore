@@ -15,6 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.db.async_engine import SCHEMA_REVISION
 from app.db.lifecycle import database_resources
 from app.db.session_lifecycle import SessionDeletion
+from app.db.task_artifact import TaskArtifact
 from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskOutbox, TaskRun, ToolExecution
 from app.db.task_workflow import TaskWorkflow, TaskWorkflowStep
@@ -113,7 +114,7 @@ async def redis_snapshot(settings):
 
 
 async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
-    """Classify known durable run directories. Never create, remove or reopen storage."""
+    """Classify known durable run directories and count protected artifact evidence."""
     async with sessions() as db:
         at = await db.scalar(select(func.utc_timestamp(6)))
         cutoff = at - timedelta(days=retention_days)
@@ -163,15 +164,24 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
             )
         ).all()
         step_runtimes = defaultdict(list)
+        sampled_runs = [row[6] for row in rows[:limit]]
         if rows:
             for run_id, runtime_id in await db.execute(
                 select(TaskWorkflowStep.run_id, TaskWorkflowStep.runtime_id).where(
-                    TaskWorkflowStep.run_id.in_([row[6] for row in rows[:limit]]),
+                    TaskWorkflowStep.run_id.in_(sampled_runs),
                     TaskWorkflowStep.runtime_id.is_not(None),
                     TaskWorkflowStep.started_at.is_not(None),
                 )
             ):
                 step_runtimes[run_id].append(runtime_id)
+        artifact_count, artifact_bytes = (
+            await db.execute(
+                select(
+                    func.count(TaskArtifact.id),
+                    func.coalesce(func.sum(TaskArtifact.size_bytes), 0),
+                ).where(TaskArtifact.run_id.in_(sampled_runs))
+            )
+        ).one()
         deletions = dict(
             (
                 await db.execute(
@@ -243,6 +253,10 @@ async def storage_dry_run(sessions, data_dir, retention_days, *, limit=500):
         "truncated": len(rows) > limit,
         "run_storage": categories | dict(counts),
         "workflow_runtime_storage": categories | dict(step_counts),
+        "artifact_storage": {
+            "protected": artifact_count,
+            "protected_bytes": int(artifact_bytes),
+        },
         "session_deletions": dict.fromkeys(("pending", "failed", "completed"), 0)
         | deletions,
     }

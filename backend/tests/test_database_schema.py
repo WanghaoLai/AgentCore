@@ -15,6 +15,7 @@ from app.db.migrate import (
 from app.db.schema import Agent, Base, ChatSession, Message, ModelConfig
 from app.db.session_lifecycle import SessionDeletion
 from app.db.settings import DatabaseSettings
+from app.db.task_artifact import TaskArtifact
 from app.db.task_review import TaskReview
 from app.db.task_schema import metadata as current_metadata
 from app.db.task_workflow import TaskWorkflowReservation
@@ -46,6 +47,7 @@ def test_business_schema_has_exactly_the_requested_tables():
         "task_workflows",
         "task_workflow_steps",
         "task_workflow_reservations",
+        "task_artifacts",
     }
     assert current_metadata is Base.metadata
     assert "execution_mode" not in InitialBase.metadata.tables["sessions"].c
@@ -68,6 +70,18 @@ def test_workflow_reservation_preserves_tenant_task_run_and_step_scope():
         f"task_workflow_steps.{name}"
         for name in ("tenant_id", "task_id", "run_id", "generation", "id")
     ]
+
+
+def test_artifact_requires_both_scoped_producer_and_commit_event():
+    references = {
+        reference.referred_table.name: tuple(reference.columns.keys())
+        for reference in TaskArtifact.__table__.foreign_key_constraints
+    }
+    scope = ("tenant_id", "task_id", "run_id", "generation")
+    assert references == {
+        "task_workflow_steps": (*scope, "step_execution_id"),
+        "task_events": (*scope, "event_seq"),
+    }
 
 
 def test_deletion_audit_survives_session_removal():

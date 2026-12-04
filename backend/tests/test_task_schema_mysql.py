@@ -280,6 +280,7 @@ async def test_review_upgrade_from_populated_lifecycle_and_guarded_downgrade(
                     "task_workflows",
                     "task_workflow_steps",
                     "task_workflow_reservations",
+                    "task_artifacts",
                 }
                 assert (
                     connection.execute(select(SessionDeletion)).one() == deletion_audit
@@ -824,9 +825,10 @@ async def test_step_checkpoint_upgrade_keeps_0009_workflow_without_backfill(
                         TaskWorkflowStep.input_digest,
                         TaskWorkflowStep.checkpoint_event_seq,
                         TaskWorkflowStep.source_step_id,
+                        TaskWorkflowStep.artifact_refs,
                     )
                 ).one()
-                assert row == ("legacy", None, None, None)
+                assert row == ("legacy", None, None, None, None)
                 assert connection.scalar(select(TaskWorkflow.recovery_version)) is None
                 assert (
                     connection.scalar(
@@ -836,6 +838,16 @@ async def test_step_checkpoint_upgrade_keeps_0009_workflow_without_backfill(
                 )
                 command.downgrade(config, prior)
                 command.upgrade(config, "head")
+                connection.execute(update(TaskWorkflowStep).values(artifact_refs=[]))
+            with (
+                engine.begin() as connection,
+                pytest.raises(
+                    RuntimeError, match="Workflow artifact evidence requires"
+                ),
+            ):
+                command.downgrade(migration_config(connection), "0010_step_checkpoint")
+            with engine.begin() as connection:
+                connection.execute(update(TaskWorkflowStep).values(artifact_refs=None))
                 connection.execute(update(TaskWorkflow).values(recovery_version=1))
             with (
                 engine.begin() as connection,

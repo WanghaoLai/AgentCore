@@ -42,9 +42,10 @@ def step_input_digest(key, meta, step, payload):
 
 
 def output_digest(key, task, meta, step, encoded):
+    references = () if step.artifact_refs is None else (step.artifact_refs,)
     return _digest(
         key,
-        "workflow-step-output-v1",
+        "workflow-step-output-v2" if references else "workflow-step-output-v1",
         step,
         task.user_id,
         task.config_digest,
@@ -54,6 +55,7 @@ def output_digest(key, task, meta, step, encoded):
         step.checkpoint_event_seq,
         step.source_step_id,
         encoded,
+        *references,
     )
 
 

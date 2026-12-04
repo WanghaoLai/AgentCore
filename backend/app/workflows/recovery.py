@@ -8,11 +8,19 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import func, select
 
+from app.artifacts.service import ArtifactService
+from app.artifacts.types import CommittedArtifact
 from app.db.task_review import TaskReview
 from app.db.task_schema import TaskCheckpoint, TaskEvent, TaskRun, ToolExecution
 from app.db.task_workflow import TaskWorkflowReservation, TaskWorkflowStep
 from app.tasks.state import RunStatus, TaskConflict, TaskReason
-from app.workflows.catalog import canonical_json, manifest, step_schemas, validate_input
+from app.workflows.catalog import (
+    canonical_json,
+    manifest,
+    step_artifact_slots,
+    step_schemas,
+    validate_input,
+)
 from app.workflows.checkpoint import (
     RECOVERY_VERSION,
     open_output,
@@ -39,6 +47,7 @@ class VerifiedStep:
     original: TaskWorkflowStep
     payload: StepPayload = field(repr=False)
     output: StepPayload = field(repr=False)
+    artifacts: tuple[CommittedArtifact, ...] = field(repr=False)
 
 
 def source_address(source):
@@ -57,17 +66,17 @@ def recovery_event(source, count):
     }
 
 
-def load_definition(run, request, meta, key):
+def load_definition(run, message, meta, key):
     try:
         ref = WorkflowRef(workflow_id=meta.workflow_id, version=meta.version)
         definition, digest, revisions = manifest(ref)
-        data = validate_input(definition, json.loads(request.message))
+        data = validate_input(definition, json.loads(message))
         if (
             meta.recovery_version not in {None, RECOVERY_VERSION}
-            or canonical_json(data) != request.message
+            or canonical_json(data) != message
             or not hmac.compare_digest(meta.definition_digest, digest)
             or not hmac.compare_digest(
-                meta.input_digest, input_digest(key, run, request.message)
+                meta.input_digest, input_digest(key, run, message)
             )
             or meta.executor_revisions != revisions
         ):
@@ -289,6 +298,56 @@ async def verify_step(
     return open_output(vault, task, meta, row, key, schema)
 
 
+async def verify_lineage(db, task, meta, row, key, vault, step, payload):
+    """Open the original commit and verify any subsequent reuse of it."""
+    if row.state != "succeeded" or (row.tenant_id, row.task_id) != (
+        task.tenant_id,
+        task.id,
+    ):
+        raise TaskConflict("Workflow step provenance is unavailable")
+    original = row
+    if row.source_step_id:
+        original = await db.get(
+            TaskWorkflowStep, row.source_step_id, with_for_update=True
+        )
+        if (
+            original is None
+            or original.source_step_id is not None
+            or original.state != "succeeded"
+            or (
+                original.tenant_id,
+                original.task_id,
+                original.ordinal,
+                original.step_id,
+                original.executor_revision,
+                original.executor_id,
+                original.kind,
+            )
+            != (
+                row.tenant_id,
+                row.task_id,
+                row.ordinal,
+                row.step_id,
+                row.executor_revision,
+                row.executor_id,
+                row.kind,
+            )
+            or original.generation >= row.generation
+            or original.artifact_refs != row.artifact_refs
+        ):
+            raise TaskConflict("Workflow step provenance is unavailable")
+    _, schema = step_schemas(step)
+    output = await verify_step(db, task, meta, original, key, vault, payload, schema)
+    if row.source_step_id and output != await verify_step(
+        db, task, meta, row, key, vault, payload, schema, original=original
+    ):
+        raise TaskConflict("Workflow reused output is unavailable")
+    artifacts = await ArtifactService(vault, key).verify(
+        db, task, original, step_artifact_slots(step.kind, step.executor_id)
+    )
+    return original, output, artifacts
+
+
 async def _verify_step_events(db, task, run, rows):
     expected = []
     for row in rows:
@@ -367,7 +426,7 @@ async def recovery_prefix(db, task, source, meta, request, vault, key):
         }
     ):
         raise TaskConflict("Workflow interruption evidence is unavailable")
-    _, definition, data, revisions = load_definition(source, request, meta, key)
+    _, definition, data, revisions = load_definition(source, request.message, meta, key)
     rows = await load_steps(db, source, definition, revisions)
     await _verify_step_events(db, task, source, rows)
     models = await verify_consumption(db, task, meta, request)
@@ -375,9 +434,13 @@ async def recovery_prefix(db, task, source, meta, request, vault, key):
     last_event = 0
     unfinished = False
     for row, step in zip(rows, definition.steps, strict=True):
-        input_schema, output_schema = step_schemas(step)
+        input_schema, _ = step_schemas(step)
         if unfinished:
-            if row.state != "pending" or row.input_digest is not None:
+            if (
+                row.state != "pending"
+                or row.input_digest is not None
+                or row.artifact_refs is not None
+            ):
                 raise TaskConflict("Workflow steps do not form a committed prefix")
             continue
         try:
@@ -386,7 +449,8 @@ async def recovery_prefix(db, task, source, meta, request, vault, key):
             raise TaskConflict("Workflow step input cannot be restored") from None
         if row.state in {"pending", "interrupted"}:
             if (
-                row.state == "interrupted"
+                row.artifact_refs is not None
+                or row.state == "interrupted"
                 and (
                     not row.input_digest
                     or not hmac.compare_digest(
@@ -406,46 +470,12 @@ async def recovery_prefix(db, task, source, meta, request, vault, key):
         ):
             raise TaskConflict("Workflow steps do not form a committed prefix")
         last_event = row.checkpoint_event_seq
-        original = row
-        if row.source_step_id:
-            original = await db.get(
-                TaskWorkflowStep, row.source_step_id, with_for_update=True
-            )
-            if (
-                original is None
-                or original.source_step_id is not None
-                or original.state != "succeeded"
-                or (
-                    original.tenant_id,
-                    original.task_id,
-                    original.ordinal,
-                    original.step_id,
-                    original.executor_revision,
-                    original.executor_id,
-                    original.kind,
-                )
-                != (
-                    row.tenant_id,
-                    row.task_id,
-                    row.ordinal,
-                    row.step_id,
-                    row.executor_revision,
-                    row.executor_id,
-                    row.kind,
-                )
-                or original.generation >= row.generation
-            ):
-                raise TaskConflict("Workflow step provenance is unavailable")
-        output = await verify_step(
-            db, task, meta, original, key, vault, payload, output_schema
+        original, output, artifacts = await verify_lineage(
+            db, task, meta, row, key, vault, step, payload
         )
-        if row.source_step_id and output != await verify_step(
-            db, task, meta, row, key, vault, payload, output_schema, original=original
-        ):
-            raise TaskConflict("Workflow reused output is unavailable")
         if step.kind == "agent" and original.id not in models:
             raise TaskConflict("Workflow model evidence is unavailable")
-        prefix.append(VerifiedStep(original, payload, output))
+        prefix.append(VerifiedStep(original, payload, output, artifacts))
         data = output.model_dump(mode="python")
     if any(step.kind == "agent" for step in definition.steps[len(prefix) :]) and (
         meta.model_attempts >= meta.max_model_attempts
@@ -456,7 +486,7 @@ async def recovery_prefix(db, task, source, meta, request, vault, key):
 
 
 async def stage_successor(repo, task, source, run, meta, request, prefix, vault, key):
-    _, definition, _, revisions = load_definition(run, request, meta, key)
+    _, definition, _, revisions = load_definition(run, request.message, meta, key)
     repo._record_event(
         task, run, RECOVERY_EVENT, run.created_at, recovery_event(source, len(prefix))
     )
@@ -472,6 +502,7 @@ async def stage_successor(repo, task, source, run, meta, request, prefix, vault,
             row.output_ciphertext = vault.encrypt_workflow_output(
                 output, **output_scope(task, row)
             )
+            row.artifact_refs = evidence.original.artifact_refs
             row.checkpoint_event_seq = task.next_event_seq
             row.output_digest = output_digest(key, task, meta, row, output)
             repo._record_event(
@@ -539,6 +570,7 @@ async def verify_successor(db, task, run, meta, request, vault, key, definition,
         if (
             row.state != "succeeded"
             or row.source_step_id != evidence.original.id
+            or row.artifact_refs != evidence.original.artifact_refs
             or row.checkpoint_event_seq != events[ordinal + 2].seq
             or row.finished_at != run.created_at
             or await verify_step(

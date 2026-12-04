@@ -28,7 +28,9 @@ from app.workflows.recovery import load_definition, load_steps, verify_successor
 async def load_workflow(db, task, run, request, meta, key, vault):
     try:
         await require_resources(db, task)
-        ref, definition, data, revisions = load_definition(run, request, meta, key)
+        ref, definition, data, revisions = load_definition(
+            run, request.message, meta, key
+        )
         steps = await load_steps(db, run, definition, revisions)
         prefix = ()
         if run.generation > 1:
@@ -39,6 +41,7 @@ async def load_workflow(db, task, run, request, meta, key, vault):
             step.state != "pending"
             or step.input_digest is not None
             or step.source_step_id is not None
+            or step.artifact_refs is not None
             for step in steps[len(prefix) :]
         ):
             raise TaskConflict("Workflow suffix is unavailable")
@@ -49,11 +52,17 @@ async def load_workflow(db, task, run, request, meta, key, vault):
         data,
         {step.step_id: step for step in steps},
         tuple(StepResult(evidence.output) for evidence in prefix),
+        prefix[-1].artifacts if prefix else (),
     )
 
 
 async def execute_workflow(worker, control, request, loaded):
-    ref, data, steps, prefix = loaded
+    ref, data, steps, prefix, artifacts = loaded
+    secrets = (
+        worker.runtime.secrets
+        | credential_values(dict(os.environ))
+        | {resolved_key(request.config)}
+    )
     scope = WorkflowScope(
         tenant_id=request.config.tenant_id,
         agent_id=request.config.agent_id,
@@ -79,7 +88,7 @@ async def execute_workflow(worker, control, request, loaded):
     async def commit(step, result):
         encoded = encode_output(step, result)
         async with worker.sessions.begin() as db:
-            await change_step(
+            committed = await change_step(
                 TaskRepository(db),
                 control.target,
                 worker.worker_id,
@@ -88,7 +97,10 @@ async def execute_workflow(worker, control, request, loaded):
                 output_json=encoded,
                 vault=worker.vault,
                 trace_id=result.trace_id,
+                artifact_drafts=result.drafts,
+                artifact_secrets=secrets,
             )
+        return committed
 
     def bind_agent(step):
         record = steps[step.step_id]
@@ -133,15 +145,12 @@ async def execute_workflow(worker, control, request, loaded):
                 commit_step=commit,
                 bind_agent=bind_agent,
                 verified_prefix=prefix,
+                restored_artifacts=artifacts,
             ),
         )
     except (BudgetLimitError, BudgetExecutionError) as error:
         return RunEvent.stopped(request, error.reason), None
-    redactor = TextRedactor(
-        worker.runtime.secrets
-        | credential_values(dict(os.environ))
-        | {resolved_key(request.config)}
-    )
+    redactor = TextRedactor(secrets)
     final = next(reversed(results.values()))
     return RunEvent(
         "run.completed",

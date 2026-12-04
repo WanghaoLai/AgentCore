@@ -6,6 +6,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from app.artifacts.types import ArtifactDraft, ArtifactSlot
 from app.workflows.definitions import StepDefinition, WorkflowDefinition, WorkflowRef
 from app.workflows.execution import (
     AgentInput,
@@ -42,6 +43,55 @@ async def prepare_review(context: StepContext[AgentOutput]) -> StepResult[AgentI
     )
 
 
+class ReportInput(StepPayload):
+    title: str
+
+
+_ANALYSIS_JSON = ArtifactSlot(key="analysis", format="json", visibility="deliverable")
+_WORKING_NOTES = ArtifactSlot(key="working-notes", format="json", visibility="internal")
+_REPORT_MD = ArtifactSlot(key="report", format="markdown", visibility="deliverable")
+
+
+async def structure_analysis(
+    context: StepContext[AgentOutput],
+) -> StepResult[ReportInput]:
+    title = "Analysis report"
+    return StepResult(
+        ReportInput(title=title),
+        drafts=(
+            ArtifactDraft(
+                **_ANALYSIS_JSON.model_dump(),
+                content=canonical_json(
+                    {"title": title, "answer": context.input.content}
+                ),
+            ),
+            ArtifactDraft(
+                **_WORKING_NOTES.model_dump(),
+                content=canonical_json({"source_step": "analyze"}),
+            ),
+        ),
+    )
+
+
+async def render_report(
+    context: StepContext[ReportInput],
+) -> StepResult[AnalysisOutput]:
+    analysis = next(
+        record for record in context.artifacts if record.slot == _ANALYSIS_JSON
+    )
+    answer = json.loads(analysis.content)["answer"]
+    indented = "\n".join(f"    {line}" for line in answer.splitlines())
+    return StepResult(
+        AnalysisOutput(answer=answer),
+        drafts=(
+            ArtifactDraft(
+                **_REPORT_MD.model_dump(),
+                content=f"# {context.input.title}\n\n{indented}\n",
+            ),
+        ),
+    )
+
+
 _ANALYSIS = WorkflowDefinition(
     workflow_id="prepare-analyze-validate",
     version=1,
@@ -67,9 +117,15 @@ _EXECUTORS = {
     "prepare-review": DeterministicStepExecutor(
         AgentOutput, AgentInput, prepare_review
     ),
+    "structure-analysis": DeterministicStepExecutor(
+        AgentOutput, ReportInput, structure_analysis, (_ANALYSIS_JSON, _WORKING_NOTES)
+    ),
+    "render-report": DeterministicStepExecutor(
+        ReportInput, AnalysisOutput, render_report, (_REPORT_MD,)
+    ),
 }
 # Bump revisions for behavior changes and publish a new workflow version.
-_REVISIONS = {"prepare": "1", "agent": "1", "validate": "1", "prepare-review": "1"}
+_REVISIONS = {name: "1" for name in (*_EXECUTORS, "agent")}
 _REVIEWED_ANALYSIS = WorkflowDefinition(
     workflow_id=_ANALYSIS.workflow_id,
     version=2,
@@ -95,15 +151,33 @@ _REVIEWED_ANALYSIS = WorkflowDefinition(
         ),
     ),
 )
-REGISTRY = WorkflowRegistry(
-    [_ANALYSIS, _REVIEWED_ANALYSIS], _EXECUTORS, allow_multiple_agents=True
+_DELIVERABLE_ANALYSIS = WorkflowDefinition(
+    workflow_id=_ANALYSIS.workflow_id,
+    version=3,
+    steps=(
+        *_ANALYSIS.steps[:2],
+        StepDefinition(
+            step_id="structured",
+            kind="deterministic",
+            executor_id="structure-analysis",
+            depends_on=("analyze",),
+        ),
+        StepDefinition(
+            step_id="report",
+            kind="deterministic",
+            executor_id="render-report",
+            depends_on=("structured",),
+        ),
+    ),
 )
+_WORKFLOWS = (_ANALYSIS, _REVIEWED_ANALYSIS, _DELIVERABLE_ANALYSIS)
+REGISTRY = WorkflowRegistry(_WORKFLOWS, _EXECUTORS, allow_multiple_agents=True)
 
 
 def available_workflows():
     return [
         {"workflow_id": definition.workflow_id, "version": definition.version}
-        for definition in (_ANALYSIS, _REVIEWED_ANALYSIS)
+        for definition in _WORKFLOWS
     ]
 
 
@@ -118,7 +192,15 @@ def manifest(ref: WorkflowRef):
     revisions = {
         step.executor_id: _REVISIONS[step.executor_id] for step in definition.steps
     }
-    encoded = canonical_json([definition.model_dump(mode="json"), revisions])
+    contracts = {
+        step.step_id: [slot.model_dump(mode="json") for slot in slots]
+        for step in definition.steps
+        if (slots := step_artifact_slots(step.kind, step.executor_id))
+    }
+    evidence = [definition.model_dump(mode="json"), revisions]
+    if contracts:
+        evidence.append(contracts)
+    encoded = canonical_json(evidence)
     return definition, hashlib.sha256(encoded.encode()).hexdigest(), revisions
 
 
@@ -132,3 +214,11 @@ def step_schemas(step: StepDefinition):
         return AgentInput, AgentOutput
     executor = REGISTRY.deterministic(step.executor_id)
     return executor.input_schema, executor.output_schema
+
+
+def step_artifact_slots(kind: str, executor_id: str) -> tuple[ArtifactSlot, ...]:
+    return (
+        REGISTRY.deterministic(executor_id).artifact_slots
+        if kind == "deterministic"
+        else ()
+    )

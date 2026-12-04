@@ -3,6 +3,7 @@ import asyncio
 from alembic import context
 from app.db import (  # noqa: F401 - Register lifecycle and review metadata.
     session_lifecycle,
+    task_artifact,
     task_review,
     task_schema,
     task_workflow,

@@ -6,6 +6,8 @@ Phase 5.2 已将受控顺序工作流接入现有 Worker。工作流步骤与加
 
 Phase 5.3 为新工作流启用版本化步骤 Checkpoint。符合条件的中断任务可经人工申请在新代次复用已验证的连续前缀，沿用原任务预算与截止。 [Phase 5.3 契约与验收](phase5/Phase_5_3_Step_Checkpoint_and_Recovery.md)
 
+Phase 5.4 为受控工作流提供加密 JSON 和 Markdown 产物。产物与步骤成功证据一并提交，安全恢复引用原始记录。任务成功后，仍有资源权限的任务所有者可在详情页下载交付物。 [Phase 5.4 契约与验收](phase5/Phase_5_4_Artifact_Management.md)
+
 AgentCore 是以 nanobot 为执行内核的 Agent 管理与任务运行平台，面向本地可信开发环境。平台提供用户与租户管理、模型与 Agent 配置、流式对话工作台、Harness 执行治理、MCP 和 Skill 管理、持久任务中心及 Langfuse 可观测性。
 
 ## 技术栈与架构分工
@@ -44,7 +46,7 @@ Vue 工作台 → FastAPI 聊天接口 → 身份、会话及模型检查
 
 ### 会话与消息
 
-MySQL 保存业务会话、用户可见消息和状态。nanobot 在本地保存原生上下文。运行目录按租户、Agent 和用户划分，持久任务再按任务和 Runtime Execution 隔离。活跃会话的原生历史缺失时，可从已授权的可见消息限量恢复。普通会话删除先提交意图，再在工作区锁下清理受支持的原生历史，最后结算 MySQL 会话与消息；失败可以重试。共享长期 Memory、Workspace 和持久任务资源独立保留。当前源码迁移头为 `0010_step_checkpoint`，本阶段在独立测试库验证迁移。 [存储映射](../backend/app/runtime/storage.py) · [会话删除](../backend/app/services/session_lifecycle.py) · [迁移](../backend/alembic/versions/0010_step_checkpoint.py)
+MySQL 保存业务会话、用户可见消息和状态。nanobot 在本地保存原生上下文。运行目录按租户、Agent 和用户划分，持久任务再按任务和 Runtime Execution 隔离。活跃会话的原生历史缺失时，可从已授权的可见消息限量恢复。普通会话删除先提交意图，再在工作区锁下清理受支持的原生历史，最后结算 MySQL 会话与消息。失败可以重试。共享长期 Memory、Workspace 和持久任务资源独立保留。当前源码迁移头为 `0011_task_artifacts`，本阶段在独立测试库验证迁移。 [存储映射](../backend/app/runtime/storage.py) · [会话删除](../backend/app/services/session_lifecycle.py) · [迁移](../backend/alembic/versions/0011_task_artifacts.py)
 
 ### Harness 执行治理
 

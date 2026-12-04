@@ -7,6 +7,7 @@ import {
 } from "./http";
 import type {
   TaskAddress,
+  TaskArtifact,
   TaskDetail,
   TaskStatus,
   TaskSubmission,
@@ -34,6 +35,26 @@ export async function getTask(taskId: string, signal: AbortSignal) {
       signal,
     })
   ).data;
+}
+
+export async function getTaskArtifacts(taskId: string, signal: AbortSignal) {
+  const response = await http.get<{ items: TaskArtifact[] }>(
+    `/tasks/${encodeURIComponent(taskId)}/artifacts`,
+    { signal },
+  );
+  return response.data.items;
+}
+
+export async function downloadTaskArtifact(
+  taskId: string,
+  artifactId: string,
+  signal: AbortSignal,
+) {
+  const response = await http.get<Blob>(
+    `/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/download`,
+    { responseType: "blob", signal },
+  );
+  return response.data;
 }
 
 export async function submitTask(payload: TaskSubmission, key: string) {

@@ -16,7 +16,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
     ExportTraceServiceRequest,
 )
 from sqlalchemy import update
-from test_durable_workflows import PRIVATE_TOPIC, submitted
+from test_durable_workflows import PRIVATE_TOPIC, WORKFLOW, submitted
 from test_durable_workflows import controlled as _controlled
 from test_durable_workflows import pytestmark as _mysql_marks
 from test_task_center import serving
@@ -197,8 +197,9 @@ async def test_agent_step_traces_join_the_task_run_with_distinct_runtime_identit
     or os.environ.get("AGENTCORE_REDIS_TEST") != "1",
     reason="Requires Chromium and private Redis",
 )
+@pytest.mark.parametrize("with_artifacts", [False, True])
 async def test_workflow_browser_requests_recovery_and_shows_original_generation(
-    task_platform, redis_process, controlled, monkeypatch
+    task_platform, redis_process, controlled, monkeypatch, with_artifacts
 ):
     from test_workflow_recovery import interrupt_at
 
@@ -207,8 +208,11 @@ async def test_workflow_browser_requests_recovery_and_shows_original_generation(
     async with task_platform(
         task_workflows_enabled=True, **config(redis_process)
     ) as platform:
-        task_id, run_id, message = await submitted(platform)
-        await interrupt_at(platform, monkeypatch, message, run_id, step_id="validate")
+        task_id, run_id, message = await submitted(
+            platform, workflow={**WORKFLOW, "version": 3 if with_artifacts else 1}
+        )
+        step_id = "report" if with_artifacts else "validate"
+        await interrupt_at(platform, monkeypatch, message, run_id, step_id=step_id)
         async with platform.sessions.begin() as db:
             await db.execute(
                 update(User)
@@ -225,6 +229,7 @@ async def test_workflow_browser_requests_recovery_and_shows_original_generation(
                     url,
                     f"{platform.graph['user_id']}@test.invalid",
                     task_id,
+                    step_id,
                     env={**os.environ, "AGENTCORE_BROWSER_PASSWORD": password},
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
