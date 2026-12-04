@@ -193,13 +193,25 @@ async def test_workflow_upgrade_preserves_0008_task_and_guards_down_revision(
                 run = await TaskRepository(db).create(task_submission(graph))
             with engine.begin() as connection:
                 config = migration_config(connection)
+                previous_tables = set(inspect(connection).get_table_names())
+                task = select(Task).where(Task.id == run.task_id)
+                task_run = select(TaskRun).where(TaskRun.id == run.id)
+                task_before = connection.execute(task).one()
+                run_before = connection.execute(task_run).one()
                 command.upgrade(config, "head")
+                command.check(config)
                 assert (
-                    connection.scalar(
-                        select(Task.config_version).where(Task.id == run.task_id)
-                    )
-                    == 1
+                    connection.scalar(text("SELECT version_num FROM alembic_version"))
+                    == SCHEMA_REVISION
                 )
+                assert set(inspect(connection).get_table_names()) == previous_tables | {
+                    "task_artifacts",
+                    "task_workflow_reservations",
+                    "task_workflow_steps",
+                    "task_workflows",
+                }
+                assert connection.execute(task).one() == task_before
+                assert connection.execute(task_run).one() == run_before
                 assert (
                     connection.scalar(select(func.count()).select_from(TaskWorkflow))
                     == 0
