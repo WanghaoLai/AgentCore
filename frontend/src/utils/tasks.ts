@@ -1,3 +1,30 @@
+import type { WorkflowRef } from "@/types";
+
+export function isResearchWorkflow(workflow?: WorkflowRef | null) {
+  return workflow?.workflow_id === "enterprise-knowledge-research";
+}
+
+export function workflowLabel(workflow: WorkflowRef) {
+  const name = isResearchWorkflow(workflow)
+    ? "企业知识研究"
+    : workflow.workflow_id;
+  return `${name} · v${workflow.version}`;
+}
+
+const researchSteps: Record<string, string> = {
+  "prepare-research": "整理研究需求",
+  research: "检索与分析",
+  "verify-evidence": "核验引用证据",
+  "render-research-report": "生成研究报告",
+};
+
+export function workflowStepLabel(
+  workflow: WorkflowRef | undefined,
+  step: string,
+) {
+  return isResearchWorkflow(workflow) ? (researchSteps[step] ?? step) : step;
+}
+
 export const taskStatuses = {
   queued: "排队中",
   running: "运行中",

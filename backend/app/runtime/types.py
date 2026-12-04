@@ -22,6 +22,7 @@ class RuntimeConfig:
     max_tokens: int = 8192
     system_prompt: str = ""
     api_key: SecretStr | None = field(default=None, repr=False, compare=False)
+    stateless_model_requests: bool = False
 
 
 @dataclass(frozen=True, slots=True)

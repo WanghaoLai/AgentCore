@@ -7,7 +7,12 @@ from typing import Annotated
 from pydantic import Field
 
 from app.artifacts.types import ArtifactDraft, ArtifactSlot
-from app.workflows.definitions import StepDefinition, WorkflowDefinition, WorkflowRef
+from app.workflows.definitions import (
+    StepDefinition,
+    WorkflowDefinition,
+    WorkflowRef,
+    canonical_json,
+)
 from app.workflows.execution import (
     AgentInput,
     AgentOutput,
@@ -16,6 +21,21 @@ from app.workflows.execution import (
     StepPayload,
     StepResult,
     WorkflowRegistry,
+)
+from app.workflows.research import (
+    ANALYSIS_JSON,
+    EVIDENCE_JSON,
+    REPORT_MD,
+    REPORT_RESEARCH_STEP,
+    RESEARCH_ID,
+    RESEARCH_STEP,
+    VERIFY_RESEARCH_STEP,
+    ResearchInput,
+    ResearchReply,
+    ResearchReportInput,
+    prepare_research,
+    render_research,
+    verify_research,
 )
 
 
@@ -123,6 +143,19 @@ _EXECUTORS = {
     "render-report": DeterministicStepExecutor(
         ReportInput, AnalysisOutput, render_report, (_REPORT_MD,)
     ),
+    "prepare-research": DeterministicStepExecutor(
+        ResearchInput, AgentInput, prepare_research
+    ),
+    VERIFY_RESEARCH_STEP: DeterministicStepExecutor(
+        AgentOutput,
+        ResearchReportInput,
+        verify_research,
+        (EVIDENCE_JSON, ANALYSIS_JSON),
+        requires_research_evidence=True,
+    ),
+    REPORT_RESEARCH_STEP: DeterministicStepExecutor(
+        ResearchReportInput, ResearchReply, render_research, (REPORT_MD,)
+    ),
 }
 # Bump revisions for behavior changes and publish a new workflow version.
 _REVISIONS = {name: "1" for name in (*_EXECUTORS, "agent")}
@@ -170,7 +203,36 @@ _DELIVERABLE_ANALYSIS = WorkflowDefinition(
         ),
     ),
 )
-_WORKFLOWS = (_ANALYSIS, _REVIEWED_ANALYSIS, _DELIVERABLE_ANALYSIS)
+_RESEARCH = WorkflowDefinition(
+    workflow_id=RESEARCH_ID,
+    version=1,
+    steps=(
+        StepDefinition(
+            step_id="prepare-research",
+            kind="deterministic",
+            executor_id="prepare-research",
+        ),
+        StepDefinition(
+            step_id=RESEARCH_STEP,
+            kind="agent",
+            executor_id="agent",
+            depends_on=("prepare-research",),
+        ),
+        StepDefinition(
+            step_id=VERIFY_RESEARCH_STEP,
+            kind="deterministic",
+            executor_id=VERIFY_RESEARCH_STEP,
+            depends_on=(RESEARCH_STEP,),
+        ),
+        StepDefinition(
+            step_id=REPORT_RESEARCH_STEP,
+            kind="deterministic",
+            executor_id=REPORT_RESEARCH_STEP,
+            depends_on=(VERIFY_RESEARCH_STEP,),
+        ),
+    ),
+)
+_WORKFLOWS = (_ANALYSIS, _REVIEWED_ANALYSIS, _DELIVERABLE_ANALYSIS, _RESEARCH)
 REGISTRY = WorkflowRegistry(_WORKFLOWS, _EXECUTORS, allow_multiple_agents=True)
 
 
@@ -179,12 +241,6 @@ def available_workflows():
         {"workflow_id": definition.workflow_id, "version": definition.version}
         for definition in _WORKFLOWS
     ]
-
-
-def canonical_json(value) -> str:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
-    )
 
 
 def manifest(ref: WorkflowRef):

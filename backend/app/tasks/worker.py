@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 from contextlib import aclosing, suppress
 from dataclasses import replace
 from datetime import timedelta
@@ -18,7 +17,7 @@ from app.db.lifecycle import database_resources
 from app.db.task_workflow import TaskWorkflow
 from app.observability import Observability
 from app.runtime.configured import ConfiguredNanobotRuntime, resolved_key
-from app.runtime.privacy import credential_values
+from app.runtime.privacy import environment_credential_values
 from app.runtime.types import RunEvent
 from app.services.credentials import CredentialVault
 from app.settings import Settings, load_project_environment
@@ -229,7 +228,7 @@ class TaskExecutor:
     async def _consume(self, control, request):
         secrets = (
             self.runtime.secrets
-            | credential_values(dict(os.environ))
+            | environment_credential_values()
             | {resolved_key(request.config)}
         )
         writer = TaskTextWriter(

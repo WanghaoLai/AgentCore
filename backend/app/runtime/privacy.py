@@ -1,5 +1,6 @@
 """Allowlisted public fields and exact credential redaction, including split deltas."""
 
+import os
 import re
 from collections.abc import Mapping
 
@@ -9,6 +10,7 @@ _SENSITIVE_KEY = re.compile(
 )
 _TOOL_NAME = re.compile(r"[\w.:-]{1,128}\Z", re.ASCII)
 _STOP_REASONS = {"stop", "length", "tool_calls", "max_iterations", "end_turn"}
+_PUBLIC_NUMERIC_ENV = {"AUTH_TOKEN_MINUTES", "TASK_WORKFLOW_MAX_TOKENS"}
 
 
 def credential_values(value: object, *, sensitive: bool = False) -> set[str]:
@@ -33,6 +35,18 @@ def credential_values(value: object, *, sensitive: bool = False) -> set[str]:
             values.add(value.split(" ", 1)[1])
         return values - {""}
     return set()
+
+
+def environment_credential_values() -> set[str]:
+    """Platform lifetime and limit settings are public even when their names contain 'token'."""
+    return credential_values(
+        {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() not in _PUBLIC_NUMERIC_ENV
+            or not (value.strip().isascii() and value.strip().isdecimal())
+        }
+    )
 
 
 class TextRedactor:

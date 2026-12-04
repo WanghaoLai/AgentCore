@@ -12,6 +12,16 @@ import { sessionApi } from "@/api";
 import { useTasksStore } from "@/stores/tasks";
 import { TaskEventStreamError, type TaskEvent } from "@/task-events.js";
 import type { TaskDetail, TaskStatus } from "@/types";
+import { workflowLabel, workflowStepLabel } from "@/utils/tasks";
+
+it("labels only the enterprise research business workflow and its steps", () => {
+  const research = { workflow_id: "enterprise-knowledge-research", version: 1 };
+  const ordinary = { workflow_id: "prepare-analyze-validate", version: 3 };
+  expect(workflowLabel(research)).toBe("企业知识研究 · v1");
+  expect(workflowStepLabel(research, "verify-evidence")).toBe("核验引用证据");
+  expect(workflowLabel(ordinary)).toBe("prepare-analyze-validate · v3");
+  expect(workflowStepLabel(ordinary, "analyze")).toBe("analyze");
+});
 
 vi.mock("@/api/tasks", () => ({
   controlTask: vi.fn(),

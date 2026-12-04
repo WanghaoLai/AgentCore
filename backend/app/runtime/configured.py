@@ -14,7 +14,7 @@ from app.harness.governance import (
     ToolGovernance,
 )
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
-from app.runtime.privacy import credential_values
+from app.runtime.privacy import environment_credential_values
 from app.runtime.storage import restore_visible_history, runtime_location
 from app.runtime.types import RunEvent, RuntimeConfig
 
@@ -71,6 +71,14 @@ def _sdk_config_data(config: RuntimeConfig, *, policy=None) -> dict:
         },
         "channels": {"show_reasoning": False},
     }
+    if config.stateless_model_requests:
+        from nanobot.providers.registry import find_by_name
+
+        spec = find_by_name(config.provider)
+        if spec and "chat_completions" in spec.request_apis:
+            # Send the complete visible request on each turn so budget admission
+            # can estimate it without relying on remote conversation state.
+            data["agents"]["defaults"]["api"] = {"supported_apis": ["chat_completions"]}
     if policy is not None:
         data["agents"]["defaults"]["disabled_skills"] = list(policy.disabled_skills)
     if policy is not None and policy.enabled:
@@ -426,7 +434,7 @@ class ConfiguredNanobotRuntime:
                     adapter = NanobotRuntimeAdapter(
                         bot,
                         secrets=self.secrets
-                        | credential_values(dict(os.environ))
+                        | environment_credential_values()
                         | governance.mcp_secrets
                         | ({key} if key else set()),
                         trace=trace,

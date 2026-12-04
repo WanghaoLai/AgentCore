@@ -19,7 +19,13 @@ import { useAuthStore } from "@/stores/auth";
 import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TaskArtifact, TaskRun, ToolCall, WorkflowStep } from "@/types";
-import { taskReason, taskTime } from "@/utils/tasks";
+import {
+  isResearchWorkflow,
+  taskReason,
+  taskTime,
+  workflowLabel,
+  workflowStepLabel,
+} from "@/utils/tasks";
 
 const auth = useAuthStore(),
   tasks = useTasksStore(),
@@ -27,6 +33,7 @@ const auth = useAuthStore(),
   route = useRoute();
 const selectedGeneration = ref<number | null>(null);
 const task = computed(() => tasks.detail);
+const research = computed(() => isResearchWorkflow(task.value?.workflow));
 const artifactTask = computed(() =>
   task.value?.workflow && task.value.status === "succeeded"
     ? task.value.task_id
@@ -246,7 +253,7 @@ async function copyTrace(trace: string) {
       ><ArrowLeft :size="16" />任务中心</RouterLink
     >
     <PageHeading
-      :title="task?.title || '执行详情'"
+      :title="research ? '企业知识研究' : task?.title || '执行详情'"
       :description="task ? agent : '查看后台任务的执行记录。'"
     >
       <el-button v-if="auth.mode === 'api'" :icon="RefreshCw" @click="reload"
@@ -338,12 +345,12 @@ async function copyTrace(trace: string) {
       >
         <h2 id="task-workflow">工作流步骤</h2>
         <p class="task-muted">
-          {{ task.workflow.workflow_id }} · v{{ task.workflow.version }}
+          {{ workflowLabel(task.workflow) }}
         </p>
         <ol class="task-events">
           <li v-for="step in workflowSteps" :key="step.id">
             <span
-              >{{ step.step_id }}
+              >{{ workflowStepLabel(task.workflow, step.step_id) }}
               <small>{{
                 step.source ? "已复用" : stepStates[step.state]
               }}</small></span
@@ -415,7 +422,9 @@ async function copyTrace(trace: string) {
       <div class="task-detail-grid">
         <div class="task-left">
           <section class="surface task-section" aria-labelledby="task-output">
-            <h2 id="task-output">任务结果</h2>
+            <h2 id="task-output">
+              {{ research ? "研究结论摘要" : "任务结果" }}
+            </h2>
             <div v-if="visiblePrompt && !task.workflow" class="task-prompt">
               <strong>提交内容</strong>
               <p>{{ visiblePrompt }}</p>
@@ -454,8 +463,9 @@ async function copyTrace(trace: string) {
                   <strong>{{ artifact.filename }}</strong>
                   <small>
                     {{ artifact.format === "json" ? "JSON" : "Markdown" }} ·
-                    {{ artifact.size_bytes }} B · {{ artifact.step_id }} · 第
-                    {{ artifact.generation }} 次执行
+                    {{ artifact.size_bytes }} B ·
+                    {{ workflowStepLabel(task.workflow, artifact.step_id) }} ·
+                    第 {{ artifact.generation }} 次执行
                   </small>
                 </div>
                 <el-button
@@ -481,7 +491,9 @@ async function copyTrace(trace: string) {
                 <span
                   >{{ activityNames[event.type] }}
                   <small>{{
-                    event.data.step_id || `第 ${event.generation} 次`
+                    event.data.step_id
+                      ? workflowStepLabel(task.workflow, event.data.step_id)
+                      : `第 ${event.generation} 次`
                   }}</small></span
                 >
                 <time :datetime="event.created_at">{{

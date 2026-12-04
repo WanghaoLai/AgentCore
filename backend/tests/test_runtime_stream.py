@@ -5,7 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 from app.runtime.adapters.nanobot import NanobotRuntimeAdapter
-from app.runtime.privacy import TextRedactor, credential_values, public_usage
+from app.runtime.privacy import (
+    TextRedactor,
+    credential_values,
+    environment_credential_values,
+    public_usage,
+)
 from app.runtime.types import RunRequest
 
 
@@ -262,6 +267,19 @@ def test_tool_names_and_stop_reasons_are_sanitized(sdk, bot_factory):
         assert events[-1].data["stop_reason"] is None
 
     asyncio.run(scenario())
+
+
+def test_environment_secret_collection_keeps_numeric_evidence_identifiers(monkeypatch):
+    monkeypatch.setenv("AUTH_TOKEN_MINUTES", "60")
+    monkeypatch.setenv("TASK_WORKFLOW_MAX_TOKENS", "32768")
+    monkeypatch.setenv("AGENTCORE_TEST_API_KEY", "numeric-fixture-secret-76")
+    redactor = TextRedactor(environment_credential_values())
+    assert (
+        redactor.redact("knowledge://a60d/documents/32768; numeric-fixture-secret-76")
+        == "knowledge://a60d/documents/32768; [REDACTED]"
+    )
+    monkeypatch.setenv("AUTH_TOKEN_MINUTES", "unexpected-secret-value")
+    assert "unexpected-secret-value" in environment_credential_values()
 
 
 def test_secret_collection_and_usage_allowlist():

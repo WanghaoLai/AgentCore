@@ -23,6 +23,7 @@ from app.workflows.definitions import (
     WorkflowIdentifier,
     WorkflowRef,
 )
+from app.workflows.research_types import ResearchEvidenceCheck
 
 _AGENT_EXECUTOR = "agent"
 _IDENTIFIER = TypeAdapter(WorkflowIdentifier)
@@ -67,6 +68,7 @@ class StepContext(Generic[InputT]):
     step_id: str
     input: InputT = field(repr=False)
     artifacts: tuple[CommittedArtifact, ...] = field(default=(), repr=False)
+    research_evidence: ResearchEvidenceCheck | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +116,7 @@ class DeterministicStepExecutor(Generic[InputT, OutputT]):
     output_schema: type[OutputT]
     handler: Callable[[StepContext[InputT]], Awaitable[StepResult[OutputT]]]
     artifact_slots: tuple[ArtifactSlot, ...] = ()
+    requires_research_evidence: bool = False
 
     def __post_init__(self):
         if not (
@@ -258,6 +261,7 @@ class WorkflowExecution:
     )
     verified_prefix: tuple[StepResult, ...] = field(default=(), repr=False)
     restored_artifacts: tuple[CommittedArtifact, ...] = field(default=(), repr=False)
+    research_evidence: ResearchEvidenceCheck | None = field(default=None, repr=False)
 
 
 def _validate(
@@ -389,9 +393,23 @@ class WorkflowRunner:
                     )
                     if execution.start_step:
                         await execution.start_step(step, payload)
+                    evidence = None
+                    if (
+                        isinstance(executor, DeterministicStepExecutor)
+                        and executor.requires_research_evidence
+                    ):
+                        evidence = execution.research_evidence
+                        if evidence is None:
+                            raise WorkflowStepError(step.step_id, "admission_denied")
                     _check_active(execution.deadline)
                     result = await executor.execute(
-                        StepContext(scope, step.step_id, payload, predecessor_artifacts)
+                        StepContext(
+                            scope,
+                            step.step_id,
+                            payload,
+                            predecessor_artifacts,
+                            evidence,
+                        )
                     )
                     _check_active(execution.deadline)
                     if (

@@ -1,11 +1,18 @@
 """Versioned metadata for workflows registered by the application."""
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 WorkflowIdentifier = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 StepKind = Literal["agent", "deterministic"]
+
+
+def canonical_json(value) -> str:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
+    )
 
 
 class WorkflowRef(BaseModel):

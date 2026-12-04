@@ -10,11 +10,11 @@
 | E02 | [实时身份](../backend/app/auth.py#L92) | `active_identity` | 检查租户、账户和成员有效性。审批决议及工具准入需增加事务内当前读，以处理与撤权并发。 |
 | E03 | [资源归属](../backend/app/services/resources.py#L64) | `resource` | 私有 Agent、模型及会话受所有者限制。审批者需有独立的最小审批视图。 |
 | E04 | [成员更新](../backend/app/api/platform.py#L201) | `update_membership` | 修改成员关系使用行锁。审批服务需与该锁协调，覆盖成员失效、角色变化和自批限制。 |
-| E05 | [任务归属](../backend/app/tasks/service.py#L299) | `owned_task` | 仅按当前租户和提交者读取任务。审批查询使用单独作用域，原有任务查询和 SSE 继续保留所有者边界。 |
-| E06 | [执行配置](../backend/app/tasks/service.py#L508) | `execution_request` | Worker 领取后核验身份、配置摘要及加密输入。审批首版须同时核验被冻结的业务操作和有效审批。 |
+| E05 | [任务归属](../backend/app/tasks/service.py#L298) | `owned_task` | 仅按当前租户和提交者读取任务。审批查询使用单独作用域，原有任务查询和 SSE 继续保留所有者边界。 |
+| E06 | [执行配置](../backend/app/tasks/service.py#L507) | `execution_request` | Worker 领取后核验身份、配置摘要及加密输入。审批首版须同时核验被冻结的业务操作和有效审批。 |
 | E07 | [持久能力清单](../backend/app/tasks/knowledge.py#L26) | `TaskKnowledge.load` | Durable Agent 目前只装配选择过且经过审计的内置知识工具。审批能力须有独立的固定版本适配器和数据契约。 |
 | E08 | [实际工具调用](../backend/app/harness/governance.py#L295) | `ToolGovernance._execute` | 现有鉴权、循环、预算和资源所有权检查在 native Tool 边界运行。审批应复用此入口，工具账本事务承担最终准入。 |
-| E09 | [工具凭据](../backend/app/tasks/tool_executions.py#L89) | `ToolLedger._start` | 先验证 Run 归属、写 MySQL 调用凭据，然后才触发实际执行。审批的一次性消耗可加入此事务。 |
+| E09 | [工具凭据](../backend/app/tasks/tool_executions.py#L98) | `ToolLedger._start` | 先验证 Run 归属、写 MySQL 调用凭据，然后才触发实际执行。审批的一次性消耗可加入此事务。 |
 | E10 | [外部调用围栏](../backend/app/tasks/repository.py#L268) | `TaskRepository.check_external_admission` | 校验当前代次、Worker、租约、状态和截止，适用于审批通过后的执行。 |
 | E11 | [Task 重试](../backend/app/tasks/repository.py#L348) | `TaskRepository.retry` | 自动恢复只覆盖调用准入前中断，准入后显式重试依赖只读证据。批准的动作需要独立的重试策略。 |
 | E12 | [真实 SDK 注册表](../references/nanobot/nanobot/agent/tools/registry.py#L223) | `ToolRegistry.execute_prepared` | 已校验调用经过现有执行拦截器；如果已准备的工具被替换，SDK 会中止调用。 |

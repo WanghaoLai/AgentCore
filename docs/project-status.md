@@ -8,6 +8,8 @@ Phase 5.3 为新工作流启用版本化步骤 Checkpoint。符合条件的中�
 
 Phase 5.4 为受控工作流提供加密 JSON 和 Markdown 产物。产物与步骤成功证据一并提交，安全恢复引用原始记录。任务成功后，仍有资源权限的任务所有者可在详情页下载交付物。 [Phase 5.4 契约与验收](phase5/Phase_5_4_Artifact_Management.md)
 
+Phase 5.5 实现企业知识研究工作流。单个受管 Agent Step 通过授权 MCP 形成研究提案，确定性步骤复核原文、能力版本与成功文档读取回执，交付证据、分析和报告。使用 24 篇合成文档复现实务关联、冲突与缺证据场景。后续 Phase 6 聚焦真实案例评测、可复现部署及求职交付。 [Phase 5 最终验收](phase5/Phase_5_5_Knowledge_Research_Workflow.md)
+
 AgentCore 是以 nanobot 为执行内核的 Agent 管理与任务运行平台，面向本地可信开发环境。平台提供用户与租户管理、模型与 Agent 配置、流式对话工作台、Harness 执行治理、MCP 和 Skill 管理、持久任务中心及 Langfuse 可观测性。
 
 ## 技术栈与架构分工

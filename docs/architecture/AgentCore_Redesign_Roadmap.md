@@ -12,7 +12,7 @@ Phase 5 可复用已受治理的 Runtime、任务代次与租约、Tool Ledger�
 
 优先阅读 [项目现状](../project-status.md)。它由 `6784043` 新增，记录 `8aa1c45` 的系统状态。两提交在应用、测试、脚本及三份参考源码上无差异。本次以审查开始时的 `6784043` 及实际工作树为依据，nanobot 补丁以仓库最初导入快照 `0341a21` 为比较基准。工作树已有的实验和其他改动独立保留。第 2–6 节是当前事实或带标记的静态判断，第 7–9 节是实施提案。
 
-优先收敛聊天的安全准入、补齐核对关闭和本地数据生命周期。Phase 5 继续使用 Task Run、租约、Outbox 和事件流，只为固定业务流程增加步骤提交边界。Phase 6 在已有知识 MCP 上增加可验证证据链。Phase 7 通过真实任务对照与受控故障实验决定部署范围。现阶段的运行承诺是本地可信开发环境、有限只读持久工具、按证据约束的重新执行。
+优先收敛聊天的安全准入、补齐核对关闭和本地数据生命周期。Phase 5 继续使用 Task Run、租约、Outbox 和事件流，只为固定业务流程增加步骤提交边界。增强版 Phase 5.5 在已有知识 MCP 上交付企业研究闭环。后续 Phase 6 聚焦真实业务评测、可复现部署和求职交付。现阶段的运行承诺是本地可信开发环境、有限只读持久工具、按证据约束的重新执行。
 
 ## 2. 当前架构与真实能力
 
@@ -119,7 +119,7 @@ P0 为 Phase 4 的安全发布门槛，P1 为后续依赖或可运维性缺口�
 
 [旧前端入口](../../frontend/legacy.html) · [Vite 配置](../../frontend/vite.config.ts) · [历史 SQL 测试](../../backend/tests/test_database_mysql.py) · [冻结任务结构](../../backend/app/db/task_schema_v1.py) · [依赖声明](../../backend/requirements.txt) · [开发声明](../../backend/requirements-dev.txt)
 
-## 7. Phase 4–7 实施路线与文件级计划
+## 7. Phase 4–6 实施路线与长期 Backlog
 
 以下新增文件、类、函数和 API 名称均为**提案**。现有符号标注为修改入口。每项先添加能暴露缺口的回归，再上线最小实现。
 
@@ -144,27 +144,21 @@ P0 为 Phase 4 的安全发布门槛，P1 为后续依赖或可运维性缺口�
 | 5.2 任务集成、步骤状态及任务级预算 | 已接入现有任务提交、Worker、租约与事件流。持租约的事务提交步骤状态、加密输出及事件。模型、工具在实际调用前预留任务余额，两个 Agent Step 具备独立运行身份。 | 验证历史任务兼容、重复投递、过期 Worker、取消竞争、跨步骤预算，以及同一任务额度不会因误投后继代次而重置。 |
 | 5.3 步骤 Checkpoint 与安全恢复 | 现有人工重试入口根据数据库证据在后继代次复用线性已验证前缀，并保留原预算与截止。Worker 领取时再次验证来源。 [阶段契约](../phase5/Phase_5_3_Step_Checkpoint_and_Recovery.md) | 验证步骤提交和最终投影故障、进程中断、来源篡改、未知消耗、Redis 重复投递及 Chromium 续读。 |
 | 5.4 Artifact 管理 | `0011_task_artifacts` 保存小型加密 JSON 和 Markdown。原始生产步骤、成功事件和签名引用随同事务提交，Verified Prefix Recovery 复用原记录。成功任务在详情页提供授权下载。 [阶段契约](../phase5/Phase_5_4_Artifact_Management.md) | 验证 MySQL 事务失败、Redis 重投、进程中断、篡改、权限撤销、Chromium 下载和保留扫描。 |
-| 5.5 最小知识研究流程与整体验收 | 使用受授权知识 MCP 完成固定顺序的检索、结论核验和简报，验证持久执行、恢复与产物交付。 | 验证输入、证据与产物的完整链路，进入 Phase 6 前形成业务基线。 |
+| 5.5 企业知识研究与 Phase 5 验收 | `enterprise-knowledge-research` v1 使用一个受管 Agent Step 检索并提出结构化结果。确定性核验结合知识快照、原文和读取回执，交付两份 JSON 与 Markdown 报告。 [阶段契约](../phase5/Phase_5_5_Knowledge_Research_Workflow.md) | 验证正常研究、引用无效或证据不足、Worker 中断和安全恢复，保留真实模型的独立验证记录。 |
 
 首版范围为固定线性步骤、有限中间数据及可幂等提交的内部产物。恢复粒度是经验证的步骤提交；原生 Turn、未结算工具批次和任意下游调用仍按现有回执与核对规则处理。无需引入通用 DAG、第二套队列或调度器。
 
-### Phase 6 · 证据溯源、结论核验与报告
+### Phase 6 · 真实业务评测、可复现部署与求职交付
 
-| 子阶段 | 文件、类、函数与实施边界 | 依赖与验收 |
-| --- | --- | --- |
-| 6.1 检索与证据对象 | 复用 [knowledge_server.py](../../backend/business_mcp/knowledge_server.py) 的 `create_server` 内 `search/get_document` 及 [TaskKnowledge.load/materialize](../../backend/app/tasks/knowledge.py)。拟增 `backend/app/workflows/research/evidence.py`（`EvidenceRef`、`collect_evidence`），将已授权检索结果转换为 source/server ID、revision、document ID、内容摘要、定位与摘录。由受管工具结果生成证据，保留审计来源；如需增强 MCP 返回字段，先演进版本化合同。生产任务继续使用已审核的知识工具。 | 依赖 5.2。证据能在冻结目录版本中复查；相同文档 ID 在不同租户/来源不能混用；证据超过大小或数量上限时明确标记。样例目录与真实试点目录区分。 |
-| 6.2 结构化结论及核验 | 拟增 `research/verification.py`（`Claim`、`verify_claims`）。模型只能选已有证据 ID；程序校验引用存在、归属、版本、摘录位置与摘要；语义是否支持由受约束核验与人工标注评测，区分已支持、冲突、证据不足。复用 [business-research Skill](../../backend/business_skills/business-research/SKILL.md) 的检索和作答约束作为版本化业务提示，避免为 durable 开放任意发布 Skill。 | 依赖 6.1 与 5.3。虚构/错版本、越权、无定位的引用不可进入已核验结论；文档内容中的指令无权限；存在冲突或缺证据时报告保有不确定性。 |
-| 6.3 报告与访问 | 拟增 `research/report.py`（`render_report`）；从核验后的结构化数据生成 Markdown 和证据清单，使用现有 Artifact 权限、版本和摘要，任务详情提供查看与下载。Langfuse 只传允许的 ID、计数、耗时与状态。 | 依赖 6.2。报告关键事实均可回到来源快照和定位，生成失败不发布已完成报告，刷新/恢复仍能访问同一已提交产物。 |
+| 交付 | 实施边界 |
+| --- | --- |
+| 真实业务评测 | 冻结已授权、脱敏的题集与原文标注，记录对照模型、知识版本、提示与预算。核验事实准确率、引用支持率、缺证处理及调用成本。 |
+| 可复现部署 | 写清依赖、迁移、专用 Redis、API/Relay/Worker 启动和验证流程，演练备份、排空与恢复。 |
+| 项目与求职材料 | 整理架构决策、真实测量、三类可演示业务场景、主要权衡和作品集说明。 |
 
-### Phase 7 · 真业务评测、可靠性与工程部署
+### 长期 Backlog
 
-| 子阶段 | 文件、类、函数与实施边界 | 依赖与验收 |
-| --- | --- | --- |
-| 7.1 业务对照 | 拟建 `scripts/research_eval.py`（`run_case`、`score_run`）和版本化的脱敏评测清单。复用 `scripts/harness_experiments.py` 的运行指标及稳定基线做法，沿用任务 API、业务报告和 Langfuse 关联。建立标注、复核、回归和结果归档。 | 依赖 6.3。先冻结样本、双方配置、指标定义和门槛，交付逐例结果与失败分布，试点通过后再进入实际部署。 |
-| 7.2 可靠性与性能 | 扩展 [task_runtime_faults.py](../../scripts/task_runtime_faults.py)、`test_task_delivery_integration.py`、`test_task_lifecycle_integration.py` 与工作流/Artifact 故障用例；增强 `tasks/inspection.py` 的只读积压、隔离、待核对与产物指标。测 API 和任务混合负载、SSE 轮询、恢复时间与磁盘增长。 | 依赖 5.3，真实负载依赖 7.1。故障期间无重复效果、无跨租户读取、无失效 Worker 写入；用基线数据建立 p95 时延与恢复预算，记录容量上限。 |
-| 7.3 部署发布 | 扩展 [development.md](../development.md) 及任务运行手册，固定安装校验、迁移、私有 Redis、分别运行 API/Relay/Worker、挂载持久目录与备份，演练暂停、排空、回滚及恢复。为迁移、Redis/Worker、Artifact 及远端 Langfuse 核对各自的健康证据。 | 依赖 7.1、7.2。先在受控单部署试点用真实数据联调并恢复演练。API 暂按单 Worker 启动恢复约束部署。多实例/进程隔离另行通过所有权、网络与数据隔离验证，超过容许范围停止扩容。 |
-
-Phase 8 的子 Agent、模型路由、Cron 等单独立项，按真实业务缺口和成本选择。当前保持子 Agent、命令、危险工具限制；不引入 LangGraph、Celery、Kafka、Kubernetes 或通用 DAG 引擎。
+通用检索平台、自动化语义证实、生产负载调优、多实例部署、子 Agent、模型路由、Cron 和效果工具按新的业务需求单独论证。主要功能开发止于 Phase 5.5。
 
 ## 8. 自动化回归与当前证据
 
@@ -173,11 +167,11 @@ Phase 8 的子 Agent、模型路由、Cron 等单独立项，按真实业务缺�
 | SDK 与 Harness | Registry、受限视图、原生直接执行、命令、子任务零分配、MCP HTTP/stdio 与重连、预算/循环、上下文 spill 失败、资源所有权、Langfuse wire。 [工具](../../backend/tests/test_tool_governance.py) · [MCP](../../backend/tests/test_mcp_governance.py) · [预算](../../backend/tests/test_budget_controller.py) · [上下文](../../backend/tests/test_context_governance.py) · [wire](../../backend/tests/test_harness_observability.py) | 4.2 对 JSON/SSE/durable × 旧开关/新 profile 组合测试，验证同身份相同安全决策、合法能力留存；动态替换、命令、拒绝调用、子任务零创建、清理隔离和隐私 canary。SDK 单独装配和打包后验证。 |
 | 数据与生命周期 | MySQL 迁移、外键、凭据、成员撤权/所有者、私有历史恢复、真实前端相连。 [平台集成](../../backend/tests/test_platform_mysql.py) · [迁移](../../backend/tests/test_task_schema_mysql.py) | 4.4 删除作用域、权限、并发、持久清理重启；5.2 Artifact 文件和事务边界、Symlink 防护、篡改、旧版本迁移与回滚、滞留产物清理。 |
 | 持久与核对 | 原子幂等提交，真实 MySQL/Redis、租约、Redis 丢队列、Worker SIGKILL、只读重试、工具账本、客户端断开与回放。 [投递](../../backend/tests/test_task_delivery_integration.py) · [恢复](../../backend/tests/test_task_recovery.py) · [回执](../../backend/tests/test_task_tool_executions.py) · [事件](../../backend/tests/test_task_events.py) | 4.3 核对鉴权、关闭/重试并发、重复决定、原回执不改写与审计脱敏。5.3 逐步骤故障窗口、失效 Worker、旧代次重放/恢复、事件游标及最终产物一致性。 |
-| 业务与部署 | 内置知识样例和受控模型的固定行为；前端协议、构建、浏览器。 [Phase 2 验收](../phase2-acceptance.md) · [Phase 3 验收](../phase3-acceptance.md) | 6.1–6.3 真实知识 MCP 的证据匹配、冲突/缺证据、数据与指令边界、报告权限。7.1–7.3 真模型与业务题、真实运行负载、远端联调及恢复演练。 |
+| 业务与部署 | 内置知识样例和受控模型的固定行为；前端协议、构建、浏览器。 [Phase 2 验收](../phase2-acceptance.md) · [Phase 3 验收](../phase3-acceptance.md) | 5.5 覆盖证据匹配、冲突、缺证据及报告权限。Phase 6 留存真实业务评测、复现部署和求职交付。 |
 
-Phase 2 的 420 样本为受控模型消融（7 场景 × 6 策略 × 2 入口 × 5 次），比较模型请求、工具执行、停止原因和用量。本轮全量中的 `test_isolated_native_ablation_matrix_and_safe_reproducible_report` 复跑了全部 420 样本和 84 组断言，并核对存档源码指纹。Phase 3 文档记录的 863 项全量及项目现状记录的 19 项投递/生命周期集成属于历史基线。受控样本用于验证行为和成本计数，业务准确率以真实评测为准。 [项目现状](../project-status.md) · [对照脚本](../../scripts/harness_experiments.py) · [实验基线](../baselines/phase2.json) · [消融回归](../../backend/tests/test_phase2_acceptance.py)
+Phase 2 的 420 样本为受控模型消融（7 场景 × 6 策略 × 2 入口 × 5 次），比较模型请求、工具执行、停止原因和用量。后端全量中的 `test_isolated_native_ablation_matrix_and_safe_reproducible_report` 复跑了全部 420 样本和 84 组断言，并核对存档源码指纹。Phase 3 文档记录的 863 项全量及项目现状记录的 19 项投递/生命周期集成属于历史基线。受控样本用于验证行为和成本计数，业务准确率以真实评测为准。 [项目现状](../project-status.md) · [对照脚本](../../scripts/harness_experiments.py) · [实验基线](../baselines/phase2.json) · [消融回归](../../backend/tests/test_phase2_acceptance.py)
 
-| 本轮验证 | 结果 |
+| Phase 4.1 历史验证 | 结果 |
 | --- | --- |
 | 后端全量 | 新增文档回归后 904 项通过，零失败、零跳过。已启用 MySQL、专用 Redis 和 Chromium；6 条警告来自 ARQ 调用 Redis 客户端弃用关闭接口。 |
 | 原生核心 | 14 个受影响文件，417 项通过，覆盖 Registry、Runner、子 Agent 和 MCP。 |
@@ -208,4 +202,4 @@ git diff --check
 3. 报告任务完成率、关键事实准确率，证据引用的可解析率、支持率与覆盖率，冲突/未知处理正确率、误拒率、模型和工具调用数、Token、排队/执行/端到端 p50/p95。故障实验报告重复效果数、陈旧写入数、恢复时长、重放缺口、核对耗时、资源泄漏与清理滞留。逐例保留理由和样本分母，按任务类型报告成对差值及区间。
 4. 发布门禁建议先冻结为：隔离夹具中跨租户暴露、未知效果重放、陈旧拥有者提交、发布的伪造引用均为零；已发布报告引用可解析率 100%；真实证据支持率、完成率、误拒率、成本与延迟阈值在试点前依据基线及业务容忍度锁定。无效或超时样本计入统计。基线不足时保持受控试点，确认负载、依赖故障与恢复后才扩大部署。
 
-本轮未验证付费模型业务质量、真实数据集、外部 HTTPS MCP 服务清单、远端 Langfuse 入库与清理、生产负载、跨主机存储或进程级租户隔离。这些是后续明确的验收项。当前交付覆盖 Phase 4.1，功能源码、数据库迁移、SDK 补丁和生产配置没有改动。
+Phase 5.5 已用真实模型和合成企业资料验证业务链路。脱敏实务数据集、生产负载和远端部署的业务证据留待精简版 Phase 6 的评测与复现。 [Phase 5 最终验收](../phase5/Phase_5_5_Knowledge_Research_Workflow.md)

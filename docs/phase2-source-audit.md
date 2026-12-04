@@ -26,11 +26,11 @@ Task 2.8 后 nanobot 当前指纹见 [版本清单](upstream-versions.json)，�
 
 | ID | 源码 | 真实符号 | 证据说明 |
 | --- | --- | --- | --- |
-| A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L233) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
-| A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L70) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
+| A01 | [backend/app/services/chat.py](../backend/app/services/chat.py#L232) | `prepare_chat` | 鉴权、归属、凭据解析、先提交占位消息，再开始 Runtime。 |
+| A02 | [backend/app/services/chat.py](../backend/app/services/chat.py#L69) | `ChatRun.finish` | 消息终态幂等；已有状态只涵盖 completed/failed/cancelled。 |
 | A03 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L48) | `_sdk_config_data` | 限制原生高风险工具；迭代上限 20；此基础配置不继承全局 MCP，build_bot 仅装配所选快照。 |
-| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L102) | `build_bot` | 显式 Provider/受管 Registry 装配；Task 2.8 为选中能力传入原生 MCPProvider。 |
-| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L346) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
+| A04 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L110) | `build_bot` | 显式 Provider/受管 Registry 装配；Task 2.8 为选中能力传入原生 MCPProvider。 |
+| A05 | [backend/app/runtime/configured.py](../backend/app/runtime/configured.py#L354) | `ConfiguredNanobotRuntime.adapter` | 全局锁、tenant/agent 存储、SOUL 写入、bot 关闭。 |
 | A06 | [backend/app/runtime/adapters/nanobot.py](../backend/app/runtime/adapters/nanobot.py#L169) | `NanobotRuntimeAdapter.stream` | SDK 句柄转换、秘密过滤、事件白名单与 shield 清理。 |
 | A07 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L27) | `event_stream` | 每次 anext 都新建 Task，终态即停。 |
 | A08 | [backend/app/api/streaming.py](../backend/app/api/streaming.py#L78) | `EventStreamingResponse.__call__` | 主动监听断连；关闭悬停生成器及业务终态。 |

@@ -16,6 +16,27 @@ from app.tasks.repository import TaskRepository
 from app.tasks.state import TaskConflict
 
 
+def _scoped_digest(key, tenant_id, task_id, purpose, *values):
+    payload = json.dumps(
+        [purpose, tenant_id, task_id, *values],
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode()
+    if len(payload) > 65536:
+        raise ValueError("Tool execution data exceeds its bounds")
+    return hmac.digest(key, payload, "sha256").hex()
+
+
+def tool_arguments_digest(
+    key, tenant_id, task_id, capability, params, *, retention=None
+):
+    return _scoped_digest(
+        key, tenant_id, task_id, "tool-arguments-v1", *capability, retention, params
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class OperationIdentity:
     """Supplied by an audited adapter with downstream key support and retention."""
@@ -49,18 +70,6 @@ class ToolLedger:
         self.ensure_active = ensure_active
         self.runtime_id = runtime_id
         self.workflow_budget = workflow_budget
-
-    def _digest(self, purpose, *values):
-        payload = json.dumps(
-            [purpose, self.target.tenant_id, self.target.task_id, *values],
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode()
-        if len(payload) > 65536:
-            raise ValueError("Tool execution data exceeds its bounds")
-        return hmac.digest(self.signing_key, payload, "sha256").hex()
 
     async def execute(
         self, capability, params, call_id, invoke, *, operation=None, read_only=False
@@ -97,14 +106,26 @@ class ToolLedger:
                 operation.business_id
             ) <= 512 or operation.retention <= timedelta(0):
                 raise ValueError("Invalid operation contract")
-            op_key = self._digest("tool-operation-v1", cap_id, operation.business_id)
+            op_key = _scoped_digest(
+                self.signing_key,
+                self.target.tenant_id,
+                self.target.task_id,
+                "tool-operation-v1",
+                cap_id,
+                operation.business_id,
+            )
             retention = (
                 operation.retention.days,
                 operation.retention.seconds,
                 operation.retention.microseconds,
             )
-        arguments_hmac = self._digest(
-            "tool-arguments-v1", cap_id, revision, retention, params
+        arguments_hmac = tool_arguments_digest(
+            self.signing_key,
+            self.target.tenant_id,
+            self.target.task_id,
+            capability,
+            params,
+            retention=retention,
         )
         async with self.sessions.begin() as db:
             repo = TaskRepository(db)

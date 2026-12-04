@@ -11,7 +11,12 @@ import { useTasksStore } from "@/stores/tasks";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { TaskStatus } from "@/types";
 import { newId } from "@/utils/format";
-import { taskStatuses, taskTime } from "@/utils/tasks";
+import {
+  isResearchWorkflow,
+  taskStatuses,
+  taskTime,
+  workflowLabel,
+} from "@/utils/tasks";
 
 const auth = useAuthStore(),
   tasks = useTasksStore(),
@@ -38,6 +43,7 @@ const selectedWorkflow = computed(() =>
     (item) => `${item.workflow_id}:${item.version}` === workflowKey.value,
   ),
 );
+const research = computed(() => isResearchWorkflow(selectedWorkflow.value));
 let previous:
   | { agentId: string; message: string; workflowKey: string; key: string }
   | undefined;
@@ -267,24 +273,32 @@ async function submit() {
               :key="`${workflow.workflow_id}:${workflow.version}`"
               :value="`${workflow.workflow_id}:${workflow.version}`"
             >
-              {{ workflow.workflow_id }} · v{{ workflow.version }}
+              {{ workflowLabel(workflow) }}
             </option>
           </select>
         </label>
         <label
-          >{{ selectedWorkflow ? "分析主题" : "任务内容" }}
+          >{{
+            research ? "研究主题" : selectedWorkflow ? "分析主题" : "任务内容"
+          }}
           <textarea
             v-model="prompt"
             rows="5"
             :maxlength="selectedWorkflow ? 4000 : 20000"
             :disabled="submitting"
             :placeholder="
-              selectedWorkflow
-                ? '输入要分析的主题'
-                : '描述你希望 Agent 完成的任务'
+              research
+                ? '例如：比较 Atlas v1.4 正式批量导入规范和旧培训记录的每批行数上限，并列出原文依据。可分别搜索「正式接口限制」和「培训讲义」。'
+                : selectedWorkflow
+                  ? '输入要分析的主题'
+                  : '描述你希望 Agent 完成的任务'
             "
           ></textarea>
         </label>
+        <p v-if="research" class="form-note">
+          选择已绑定企业知识源的
+          Agent。报告将标明已核验引用、资料冲突及证据缺口。
+        </p>
         <p v-if="submitError" class="form-error" role="alert">
           {{ submitError }}
         </p>

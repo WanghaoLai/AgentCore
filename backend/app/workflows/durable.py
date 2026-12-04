@@ -1,13 +1,13 @@
 """Bind the sequential runner to one claimed Durable Task Run."""
 
-import os
 from dataclasses import replace
+from functools import partial
 from uuid import UUID, uuid5
 
 from app.harness.budget import BudgetLimitError
 from app.harness.governance import BudgetExecutionError
 from app.runtime.configured import resolved_key
-from app.runtime.privacy import TextRedactor, credential_values
+from app.runtime.privacy import TextRedactor, environment_credential_values
 from app.runtime.types import RunEvent
 from app.tasks.repository import TaskRepository
 from app.tasks.service import TaskInputUnavailable
@@ -23,6 +23,16 @@ from app.workflows.execution import (
 )
 from app.workflows.persistence import change_step, encode_output, require_resources
 from app.workflows.recovery import load_definition, load_steps, verify_successor
+from app.workflows.research import (
+    REPORT_RESEARCH_STEP,
+    RESEARCH_ID,
+    RESEARCH_STEP,
+    VERIFY_RESEARCH_STEP,
+)
+from app.workflows.research_evidence import (
+    require_current_knowledge,
+    review_task_evidence,
+)
 
 
 async def load_workflow(db, task, run, request, meta, key, vault):
@@ -58,9 +68,10 @@ async def load_workflow(db, task, run, request, meta, key, vault):
 
 async def execute_workflow(worker, control, request, loaded):
     ref, data, steps, prefix, artifacts = loaded
+    research = ref.workflow_id == RESEARCH_ID
     secrets = (
         worker.runtime.secrets
-        | credential_values(dict(os.environ))
+        | environment_credential_values()
         | {resolved_key(request.config)}
     )
     scope = WorkflowScope(
@@ -87,6 +98,8 @@ async def execute_workflow(worker, control, request, loaded):
 
     async def commit(step, result):
         encoded = encode_output(step, result)
+        if research and step.step_id in {VERIFY_RESEARCH_STEP, REPORT_RESEARCH_STEP}:
+            require_current_knowledge(worker.settings.data_dir, request)
         async with worker.sessions.begin() as db:
             committed = await change_step(
                 TaskRepository(db),
@@ -123,6 +136,9 @@ async def execute_workflow(worker, control, request, loaded):
         )
         return replace(
             request,
+            config=replace(request.config, stateless_model_requests=True)
+            if research
+            else request.config,
             run_id=record.runtime_id,
             session_id=str(uuid5(UUID(record.runtime_id), "session")),
             task_run_id=request.run_id,
@@ -146,10 +162,23 @@ async def execute_workflow(worker, control, request, loaded):
                 bind_agent=bind_agent,
                 verified_prefix=prefix,
                 restored_artifacts=artifacts,
+                research_evidence=partial(
+                    review_task_evidence,
+                    worker,
+                    control,
+                    request,
+                    data,
+                    steps[RESEARCH_STEP],
+                    steps[VERIFY_RESEARCH_STEP],
+                )
+                if research
+                else None,
             ),
         )
     except (BudgetLimitError, BudgetExecutionError) as error:
         return RunEvent.stopped(request, error.reason), None
+    if research:
+        require_current_knowledge(worker.settings.data_dir, request)
     redactor = TextRedactor(secrets)
     final = next(reversed(results.values()))
     return RunEvent(

@@ -84,7 +84,7 @@ async def change_model(platform, db):
 
 
 _WORKER_CHILD = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from app.db.async_engine import create_engine, session_factory
 from app.db.settings import DatabaseSettings
@@ -131,15 +131,18 @@ async def main():
         SessionState.checkpoint_view = checkpoint
     elif phase == "result":
         TaskRepository.record_committed_result = pause
-    elif phase in {"workflow_prefix", "workflow_artifacts"}:
+    elif phase in {"workflow_prefix", "workflow_artifacts", "workflow_research"}:
         original = durable.change_step
-        stop_step = "review" if phase == "workflow_prefix" else "report"
+        stop_step = {"workflow_prefix": "review", "workflow_artifacts": "report", "workflow_research": "render-research-report"}[phase]
         async def before_step(repo, target, worker, step, **kwargs):
             if step == stop_step and kwargs.get("input_payload") is not None:
                 await pause()
             return await original(repo, target, worker, step, **kwargs)
         durable.change_step = before_step
     factory.make_provider = lambda *_: Provider(api_key="fixture", provider_name="openai")
+    if phase == "workflow_research":
+        from test_knowledge_research import ResearchProvider
+        factory.make_provider = lambda *_: ResearchProvider(os.environ["AGENTCORE_FIXTURE_RESEARCH_SOURCE"])
     settings = Settings(_env_file=None, data_dir=Path(directory))
     engine = create_engine(DatabaseSettings().model_copy(update={"database": schema}))
     try:
@@ -155,7 +158,11 @@ asyncio.run(main())
 """
 
 
-async def kill_worker(platform, message, phase):
+async def kill_worker(platform, message, phase, *, research_source=None):
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "backend")}
+    if research_source is not None:
+        env["PYTHONPATH"] += os.pathsep + str(ROOT / "backend/tests")
+        env["AGENTCORE_FIXTURE_RESEARCH_SOURCE"] = research_source
     child = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -166,12 +173,14 @@ async def kill_worker(platform, message, phase):
         SIGNING_KEY,
         message.model_dump_json(),
         cwd=ROOT,
-        env={**os.environ, "PYTHONPATH": str(ROOT / "backend")},
+        env=env,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
     try:
-        ready = await asyncio.wait_for(child.stdout.readline(), timeout=8)
+        ready = await asyncio.wait_for(
+            child.stdout.readline(), timeout=16 if research_source else 8
+        )
         assert ready == b"FAULT_WINDOW\n", (
             await child.stderr.read() if not ready else ready
         )

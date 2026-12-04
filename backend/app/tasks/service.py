@@ -2,7 +2,6 @@
 
 import hmac
 import json
-import os
 import re
 from datetime import timedelta
 from functools import partial
@@ -19,7 +18,7 @@ from app.db.task_review import TaskReview
 from app.db.task_schema import Task, TaskCheckpoint, TaskRun, ToolExecution
 from app.runtime.privacy import (
     TextRedactor,
-    credential_values,
+    environment_credential_values,
     public_error_code,
     public_stop_reason,
     public_usage,
@@ -161,7 +160,7 @@ async def submit_task(
     sealed = vault.encrypt_task_input(
         message, tenant=identity.tenant_id, owner=identity.user_id, task=task_id
     )
-    redactor = TextRedactor(secrets | credential_values(dict(os.environ)) | {key})
+    redactor = TextRedactor(secrets | environment_credential_values() | {key})
     visible = ref.workflow_id if workflow else redactor.redact(message)
     submitted_at = now()
     session = ChatSession(

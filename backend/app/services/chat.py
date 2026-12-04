@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -29,7 +28,7 @@ from app.runtime.lifecycle_storage import (
 )
 from app.runtime.privacy import (
     TextRedactor,
-    credential_values,
+    environment_credential_values,
     public_error_code,
     public_stop_reason,
 )
@@ -294,7 +293,7 @@ async def prepare_chat(
     )
     sequence = session.next_message_sequence
     redactor = TextRedactor(
-        request.app.state.runtime.secrets | credential_values(dict(os.environ))
+        request.app.state.runtime.secrets | environment_credential_values()
     )
     if key:
         redactor.secrets.add(key)
